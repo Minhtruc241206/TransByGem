@@ -18,9 +18,9 @@ object GeminiClient {
 
     private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
     private const val MAX_IMAGE_DIMENSION = 1280
-    private const val HYBRID_CONTEXT_DIMENSION = 512
+    private const val HYBRID_CONTEXT_DIMENSION = 768
     private const val JPEG_QUALITY = 80
-    private const val HYBRID_JPEG_QUALITY = 62
+    private const val HYBRID_JPEG_QUALITY = 68
 
     suspend fun translateBitmap(
         bitmap: Bitmap,
@@ -56,18 +56,17 @@ object GeminiClient {
         bitmap: Bitmap,
         blocks: List<IndexedOcrBlock>,
         settings: AppSettings
-    ): Map<Int, HybridTranslationItem> = withContext(Dispatchers.IO) {
+    ): HybridTranslationBundle = withContext(Dispatchers.IO) {
         val apiKey = settings.apiKey.trim()
         if (apiKey.isBlank()) {
             throw GeminiException("Bạn chưa nhập Gemini API Key. Hãy bấm nút ⚙ để dán API Key trước nhé.")
         }
-        if (blocks.isEmpty()) return@withContext emptyMap()
+        if (blocks.isEmpty()) return@withContext HybridTranslationBundle(emptyMap(), emptyList())
 
         val model = settings.selectedModel.trim().removePrefix("models/")
             .ifBlank { "gemini-2.5-flash" }
 
-        // Hybrid mode already has exact ML Kit text: send a lightweight 512px context thumbnail (~22KB)
-        // for fast ~1.5-2s round-trip latency while preserving visual scene/character awareness!
+        // 768px Q68 (~35KB): fast ~1.7-2.2s round-trip AND sharp enough for Gemini to rescue handwritten lines!
         val jpegBase64 = encodeBitmapToBase64Jpeg(
             source = bitmap,
             maxDimension = HYBRID_CONTEXT_DIMENSION,
@@ -88,7 +87,7 @@ object GeminiClient {
         val endpoint = "$BASE_URL/models/$model:generateContent?key=$encodedKey"
 
         val responseText = executePostJson(endpoint, requestBody)
-        GeminiProtocol.parseHybridTranslationResponse(responseText)
+        GeminiProtocol.parseHybridTranslationBundle(responseText)
     }
 
     suspend fun fetchAvailableModels(apiKeyRaw: String): List<String> = withContext(Dispatchers.IO) {

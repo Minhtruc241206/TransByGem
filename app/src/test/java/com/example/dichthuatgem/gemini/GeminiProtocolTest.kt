@@ -138,4 +138,31 @@ class GeminiProtocolTest {
         assertTrue(result[1]?.isBubble == true)
         assertEquals("Mấy cậu otaku biết phải làm gì rồi chứ?", result[2]?.translated)
     }
+
+    @Test
+    fun `parses hybrid response with extra handwritten vision regions missed by OCR`() {
+        val mixedJson = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "parts": [
+                      {
+                        "text": "{\"t\":[{\"i\":1,\"v\":\"Uống vừa thôi đấy...\",\"b\":0}],\"e\":[{\"box\":[190,740,320,900],\"v\":\"Rượu nè~ Rượu nè~\",\"b\":0},{\"box\":[730,20,820,140],\"v\":\"Gửi cho Kaguya đi!\",\"b\":0}]}"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val bundle = GeminiProtocol.parseHybridTranslationBundle(mixedJson)
+        assertEquals(1, bundle.matchedById.size)
+        assertEquals("Uống vừa thôi đấy...", bundle.matchedById[1]?.translated)
+        assertEquals(2, bundle.extraRegions.size)
+        assertEquals("Rượu nè~ Rượu nè~", bundle.extraRegions[0].translated)
+        assertEquals(190, bundle.extraRegions[0].ymin)
+        assertEquals("Gửi cho Kaguya đi!", bundle.extraRegions[1].translated)
+    }
 }

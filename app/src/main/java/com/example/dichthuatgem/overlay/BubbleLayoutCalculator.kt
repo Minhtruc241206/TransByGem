@@ -138,7 +138,7 @@ object BubbleLayoutCalculator {
         val usableW = (boxWidthPx * padRatioW).coerceAtLeast(24f)
         val usableH = (boxHeightPx * padRatioH).coerceAtLeast(18f)
 
-        val minFont = 15.5f
+        val minFont = 12f
         val maxFont = minOf(68f, usableH * 0.88f).coerceAtLeast(minFont)
 
         var low = minFont
@@ -202,9 +202,9 @@ object BubbleLayoutCalculator {
         usableWidthPx: Float,
         usableHeightPx: Float
     ): Boolean {
-        val avgCharWidth = fontSizePx * 0.49f
+        val avgCharWidth = fontSizePx * 0.52f
         val maxCharsPerLine = (usableWidthPx / avgCharWidth).toInt().coerceAtLeast(1)
-        val lineHeight = fontSizePx * 1.14f
+        val lineHeight = fontSizePx * 1.15f
 
         var totalLines = 0
         for (paragraph in text.split('\n')) {

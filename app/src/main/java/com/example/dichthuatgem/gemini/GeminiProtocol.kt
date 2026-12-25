@@ -20,6 +20,11 @@ data class HybridTranslationItem(
     val isBubble: Boolean
 )
 
+data class HybridTranslationBundle(
+    val matchedById: Map<Int, HybridTranslationItem>,
+    val extraRegions: List<TranslatedRegion>
+)
+
 object GeminiProtocol {
 
     fun buildHybridTranslationPrompt(
@@ -33,22 +38,32 @@ object GeminiProtocol {
         }
         val sourceHint = if (source == LanguageOption.AUTO) "tự động" else source.displayName
 
-        // Compact prompt + ultra-short JSON keys (i/v/b) to hit ~1.5-2s latency on flash-lite
+        // Compact prompt + short JSON keys (i/v/b) + optional "e" array to rescue missed handwritten lines
         return """
-Dịch các mục OCR dưới đây ($sourceHint -> ${target.displayName}), nhìn ảnh kèm theo để hiểu bối cảnh & xưng hô tự nhiên, có hồn như người Việt nói thật (phong cách: ${tone.title}).
-Quy tắc: sửa lỗi OCR nếu thấy trên ảnh; trả về "" với giờ/pin/URL hoặc chữ đã là ${target.displayName}; ngắn gọn vừa bóng thoại.
+Dịch các mục OCR dưới đây ($sourceHint -> ${target.displayName}), nhìn ảnh để hiểu ngữ cảnh & xưng hô tự nhiên có hồn (${tone.title}).
+Quy tắc:
+- Sửa lỗi OCR nếu thấy trên ảnh; trả về "" với giờ/pin/URL hoặc chữ đã là ${target.displayName}; ngắn gọn vừa khung.
+- Nếu trên ảnh có chữ VIẾT TAY / chữ nghiêng bị OCR bỏ sót (chưa có trong danh sách đánh số), thêm vào mảng "e" với tọa độ "box":[ymin,xmin,ymax,xmax] (0-1000). Nếu không sót thì để "e":[].
 $numberedLines
-CHỈ trả về JSON rút gọn (b=1 nếu bóng thoại, b=0 nếu chữ thường):
-{"t":[{"i":1,"v":"bản dịch","b":1}]}
+CHỈ trả về JSON rút gọn (b=1 bóng thoại, b=0 chữ thường):
+{"t":[{"i":1,"v":"bản dịch","b":1}],"e":[]}
         """.trimIndent()
     }
 
-    fun parseHybridTranslationResponse(rawApiJson: String): Map<Int, HybridTranslationItem> {
-        val root = SimpleJson.parse(rawApiJson) as? JsonVal.Obj ?: return emptyMap()
-        val candidates = root.arr("candidates") ?: return emptyMap()
-        val firstCandidate = candidates.firstOrNull() as? JsonVal.Obj ?: return emptyMap()
-        val content = firstCandidate.obj("content") ?: return emptyMap()
-        val parts = content.arr("parts") ?: return emptyMap()
+    fun parseHybridTranslationResponse(rawApiJson: String): Map<Int, HybridTranslationItem> =
+        parseHybridTranslationBundle(rawApiJson).matchedById
+
+    fun parseHybridTranslationBundle(rawApiJson: String): HybridTranslationBundle {
+        val root = SimpleJson.parse(rawApiJson) as? JsonVal.Obj
+            ?: return HybridTranslationBundle(emptyMap(), emptyList())
+        val candidates = root.arr("candidates")
+            ?: return HybridTranslationBundle(emptyMap(), emptyList())
+        val firstCandidate = candidates.firstOrNull() as? JsonVal.Obj
+            ?: return HybridTranslationBundle(emptyMap(), emptyList())
+        val content = firstCandidate.obj("content")
+            ?: return HybridTranslationBundle(emptyMap(), emptyList())
+        val parts = content.arr("parts")
+            ?: return HybridTranslationBundle(emptyMap(), emptyList())
 
         val payloadText = parts
             .mapNotNull { it as? JsonVal.Obj }
@@ -57,7 +72,7 @@ CHỈ trả về JSON rút gọn (b=1 nếu bóng thoại, b=0 nếu chữ thư�
             .joinToString("\n")
             .trim()
 
-        if (payloadText.isBlank()) return emptyMap()
+        if (payloadText.isBlank()) return HybridTranslationBundle(emptyMap(), emptyList())
 
         val cleanJson = extractJsonBlock(payloadText)
         val parsed = SimpleJson.parse(cleanJson)
@@ -80,7 +95,39 @@ CHỈ trả về JSON rút gọn (b=1 nếu bóng thoại, b=0 nếu chữ thư�
             }
             map[id] = HybridTranslationItem(id = id, translated = translated, isBubble = isBubble)
         }
-        return map
+
+        val extraNodes = (parsed as? JsonVal.Obj)?.let { it.arr("e") ?: it.arr("extra") }.orEmpty()
+        val extraRegions = extraNodes.mapNotNull { node ->
+            val obj = node as? JsonVal.Obj ?: return@mapNotNull null
+            val coords = (obj.arr("box") ?: obj.arr("box_2d"))
+                ?.mapNotNull { (it as? JsonVal.Num)?.toInt() }
+                ?: return@mapNotNull null
+            if (coords.size < 4) return@mapNotNull null
+
+            val ymin = minOf(coords[0].coerceIn(0, 1000), coords[2].coerceIn(0, 1000))
+            val ymax = maxOf(coords[0].coerceIn(0, 1000), coords[2].coerceIn(0, 1000))
+            val xmin = minOf(coords[1].coerceIn(0, 1000), coords[3].coerceIn(0, 1000))
+            val xmax = maxOf(coords[1].coerceIn(0, 1000), coords[3].coerceIn(0, 1000))
+            val translated = (obj.str("v") ?: obj.str("translated"))?.trim().orEmpty()
+            if (translated.isBlank() || (ymax - ymin) < 5 || (xmax - xmin) < 5) return@mapNotNull null
+
+            val isBubble = when (val bVal = obj["b"] ?: obj["is_bubble"]) {
+                is JsonVal.Bool -> bVal.value
+                is JsonVal.Num -> bVal.toInt() != 0
+                else -> false
+            }
+            TranslatedRegion(
+                ymin = ymin,
+                xmin = xmin,
+                ymax = ymax,
+                xmax = xmax,
+                isBubble = isBubble,
+                original = obj.str("o") ?: obj.str("original").orEmpty(),
+                translated = translated
+            )
+        }
+
+        return HybridTranslationBundle(matchedById = map, extraRegions = extraRegions)
     }
 
     fun buildPrompt(

@@ -117,6 +117,7 @@ fun CircleToSearchOverlay(
     var overlayBoxes by remember(sessionId) { mutableStateOf<List<OverlayBox>>(emptyList()) }
     var selectedBox by remember(sessionId) { mutableStateOf<OverlayBox?>(null) }
     var showOriginal by remember(sessionId) { mutableStateOf(false) }
+    var handwrittenVisionMode by remember(sessionId) { mutableStateOf(false) }
     var isTranslating by remember(sessionId) { mutableStateOf(false) }
     var activeSelectionRect by remember(sessionId) { mutableStateOf<PixelRect?>(null) }
     var errorMessage by remember(sessionId) { mutableStateOf<String?>(null) }
@@ -158,19 +159,24 @@ fun CircleToSearchOverlay(
 
                 val currentSettings = settingsRepository.settings.value
 
-                // 1. Pixel-exact on-device OCR (ML Kit: EN/JA vertical+horizontal/ZH/KO in ~120ms)
-                val ocrBlocks = MlKitTextDetector.detectBlocks(
-                    bitmap = targetBitmap,
-                    sourceLanguage = currentSettings.sourceLanguage
-                )
+                // 1. Pixel-exact on-device OCR (skipped when user toggles ✍ Viết tay pure AI Vision mode)
+                val ocrBlocks = if (handwrittenVisionMode) {
+                    emptyList()
+                } else {
+                    MlKitTextDetector.detectBlocks(
+                        bitmap = targetBitmap,
+                        sourceLanguage = currentSettings.sourceLanguage
+                    )
+                }
 
                 val newBoxes = if (ocrBlocks.isNotEmpty()) {
-                    // 2a. Hybrid Mode: Gemini AI focuses 100% on soulful context-aware translation
-                    val translations = GeminiClient.translateWithExactBlocks(
+                    // 2a. Hybrid Mode: exact ML Kit boxes + Gemini AI soulful translation + handwritten rescue
+                    val bundle = GeminiClient.translateWithExactBlocks(
                         bitmap = targetBitmap,
                         blocks = ocrBlocks,
                         settings = currentSettings
                     )
+                    val translations = bundle.matchedById
 
                     withContext(Dispatchers.Default) {
                         val baseLeft = cropRectOnScreen?.left ?: 0f
@@ -180,10 +186,9 @@ fun CircleToSearchOverlay(
                         val bmpW = targetBitmap.width.coerceAtLeast(1).toFloat()
                         val bmpH = targetBitmap.height.coerceAtLeast(1).toFloat()
 
-                        val mapped = ocrBlocks.mapNotNull { block ->
+                        val mappedOcr = ocrBlocks.mapNotNull { block ->
                             val tr = translations[block.id] ?: return@mapNotNull null
 
-                            // Sample exact paper/bubble color from targetBitmap at OCR rect
                             val seedBox = OverlayBox(
                                 rect = block.rect,
                                 isBubble = tr.isBubble,
@@ -193,7 +198,6 @@ fun CircleToSearchOverlay(
                             )
                             val colored = BitmapColorSampler.enrichColors(targetBitmap, listOf(seedBox)).first()
 
-                            // Expand strictly inside uniform bubble background (stopping before comic ink lines)
                             val expandedBmpRect = BitmapColorSampler.expandInsideUniformBackground(
                                 bitmap = targetBitmap,
                                 rect = block.rect,
@@ -224,13 +228,31 @@ fun CircleToSearchOverlay(
                             )
                         }
 
+                        // Rescued handwritten / slanted lines that ML Kit missed!
+                        val rescuedHandwritten = if (bundle.extraRegions.isNotEmpty()) {
+                            val rawExtra = bundle.extraRegions.map { region ->
+                                BubbleLayoutCalculator.mapRegionToScreen(
+                                    region = region,
+                                    screenWidth = w,
+                                    screenHeight = h,
+                                    cropRect = cropRectOnScreen
+                                )
+                            }
+                            sampleColorsInScreenSpace(bitmap, rawExtra, w, h)
+                                .filter { extra -> mappedOcr.none { rectsIntersect(it.rect, extra.rect) } }
+                        } else {
+                            emptyList()
+                        }
+
+                        val allNew = mappedOcr + rescuedHandwritten
+
                         val combined = if (cropRectOnScreen == null) {
-                            mapped
+                            allNew
                         } else {
                             val preserved = overlayBoxes.filter { existing ->
                                 !rectsIntersect(existing.rect, cropRectOnScreen)
                             }
-                            preserved + mapped
+                            preserved + allNew
                         }
                         BubbleLayoutCalculator.resolveOverlaps(combined)
                     }
@@ -602,9 +624,11 @@ fun CircleToSearchOverlay(
                     settings = settings,
                     hasTranslations = overlayBoxes.isNotEmpty(),
                     showOriginal = showOriginal,
+                    handwrittenVisionMode = handwrittenVisionMode,
                     isTranslating = isTranslating,
                     onSelectModel = { settingsRepository.selectModel(it) },
                     onSelectTone = { settingsRepository.setTone(it) },
+                    onToggleHandwrittenMode = { handwrittenVisionMode = !handwrittenVisionMode },
                     onSelectSource = { src ->
                         settingsRepository.setLanguages(src, settings.targetLanguage)
                     },
@@ -640,9 +664,11 @@ private fun BottomTranslateDock(
     settings: com.example.dichthuatgem.settings.AppSettings,
     hasTranslations: Boolean,
     showOriginal: Boolean,
+    handwrittenVisionMode: Boolean,
     isTranslating: Boolean,
     onSelectModel: (String) -> Unit,
     onSelectTone: (TranslationTone) -> Unit,
+    onToggleHandwrittenMode: () -> Unit,
     onSelectSource: (LanguageOption) -> Unit,
     onSelectTarget: (LanguageOption) -> Unit,
     onSwapLanguages: () -> Unit,
@@ -745,6 +771,20 @@ private fun BottomTranslateDock(
                                 )
                             }
                         }
+                    }
+
+                    // 1-tap toggle for handwritten / slanted fanart pages (pure Gemini Vision)
+                    Surface(
+                        shape = CircleShape,
+                        color = if (handwrittenVisionMode) Color(0xFF4C3375) else Color(0xFF22293A),
+                        modifier = Modifier.clickable { onToggleHandwrittenMode() }
+                    ) {
+                        Text(
+                            text = if (handwrittenVisionMode) "✍ Viết tay ✓" else "✍ Viết tay",
+                            color = if (handwrittenVisionMode) Color(0xFFF3D8FF) else Color(0xFFBDC1C6),
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
                     }
                 }
 
