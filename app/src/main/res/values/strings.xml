@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">TransByGem</string>
+    <string name="shortcut_settings_short">Cài đặt TransByGem</string>
+    <string name="shortcut_settings_long">Mở Cài đặt API Key &amp; Model</string>
+</resources>

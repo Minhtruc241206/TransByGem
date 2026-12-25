@@ -1,0 +1,141 @@
+package com.example.dichthuatgem.gemini
+
+import com.example.dichthuatgem.settings.LanguageOption
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GeminiProtocolTest {
+
+    @Test
+    fun `parses gemini 2_5 response ignoring thought parts and markdown fences`() {
+        val rawApiJson = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "parts": [
+                      {
+                        "thought": true,
+                        "text": "Thinking about translating English manga bubbles into natural Vietnamese..."
+                      },
+                      {
+                        "text": "```json\n{\"items\":[{\"box_2d\":[100,200,300,500],\"is_bubble\":true,\"original\":\"What the hell are you doing?!\",\"translated\":\"Cậu đang làm cái quái gì thế hả?!\"},{\"box_2d\":[600,100,680,900],\"is_bubble\":false,\"original\":\"Chapter 12: The Awakening\",\"translated\":\"Chương 12: Sự thức tỉnh\"}]}\n```"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val items = GeminiProtocol.parseTranslationResponse(rawApiJson)
+        assertEquals(2, items.size)
+
+        val bubble = items[0]
+        assertTrue(bubble.isBubble)
+        assertEquals(100, bubble.ymin)
+        assertEquals(200, bubble.xmin)
+        assertEquals(300, bubble.ymax)
+        assertEquals(500, bubble.xmax)
+        assertEquals("Cậu đang làm cái quái gì thế hả?!", bubble.translated)
+
+        val plain = items[1]
+        assertFalse(plain.isBubble)
+        assertEquals("Chương 12: Sự thức tỉnh", plain.translated)
+    }
+
+    @Test
+    fun `prompt explicitly enforces natural soulful translation and English translation completeness`() {
+        val prompt = GeminiProtocol.buildPrompt(
+            source = LanguageOption.ENGLISH,
+            target = LanguageOption.VIETNAMESE
+        )
+
+        assertTrue(prompt.contains("Tiếng Anh"))
+        assertTrue(prompt.contains("Tiếng Việt"))
+        assertTrue(prompt.contains("is_bubble"))
+        assertTrue(prompt.contains("box_2d"))
+        assertTrue(prompt.contains("có hồn") || prompt.contains("tự nhiên"))
+    }
+
+    @Test
+    fun `parses available generateContent gemini models from list models endpoint`() {
+        val modelsJson = """
+            {
+              "models": [
+                {
+                  "name": "models/gemini-2.5-flash",
+                  "supportedGenerationMethods": ["generateContent", "countTokens"]
+                },
+                {
+                  "name": "models/text-embedding-004",
+                  "supportedGenerationMethods": ["embedContent"]
+                },
+                {
+                  "name": "models/gemini-2.5-pro",
+                  "supportedGenerationMethods": ["generateContent"]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val models = GeminiProtocol.parseModelListResponse(modelsJson)
+        assertEquals(listOf("gemini-2.5-flash", "gemini-2.5-pro"), models)
+    }
+
+    @Test
+    fun `parses hybrid numbered translations ignoring thought parts`() {
+        val rawApiJson = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "parts": [
+                      {
+                        "thought": true,
+                        "text": "Translating manga bubbles naturally..."
+                      },
+                      {
+                        "text": "{\"translations\":[{\"id\":1,\"translated\":\"Dễ thương!\",\"is_bubble\":true},{\"id\":2,\"translated\":\"Tốt bụng!\",\"is_bubble\":true},{\"id\":3,\"translated\":\"\",\"is_bubble\":false}]}"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = GeminiProtocol.parseHybridTranslationResponse(rawApiJson)
+        assertEquals(2, result.size)
+        assertEquals("Dễ thương!", result[1]?.translated)
+        assertTrue(result[1]?.isBubble == true)
+        assertEquals("Tốt bụng!", result[2]?.translated)
+    }
+
+    @Test
+    fun `parses compact fast hybrid json format for sub-2s latency`() {
+        val compactJson = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "parts": [
+                      {
+                        "text": "{\"t\":[{\"i\":1,\"v\":\"Cuối cùng cũng tới Giao thừa rồi nhỉ...\",\"b\":1},{\"i\":2,\"v\":\"Mấy cậu otaku biết phải làm gì rồi chứ?\",\"b\":1}]}"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = GeminiProtocol.parseHybridTranslationResponse(compactJson)
+        assertEquals(2, result.size)
+        assertEquals("Cuối cùng cũng tới Giao thừa rồi nhỉ...", result[1]?.translated)
+        assertTrue(result[1]?.isBubble == true)
+        assertEquals("Mấy cậu otaku biết phải làm gì rồi chứ?", result[2]?.translated)
+    }
+}

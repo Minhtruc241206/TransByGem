@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="com.example.dichthuatgem.assistant.GemVoiceInteractionSessionService"
+    android:recognitionService="com.example.dichthuatgem.assistant.GemRecognitionService"
+    android:settingsActivity="com.example.dichthuatgem.MainActivity"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="true"
+    android:supportsLocalInteraction="true" />
