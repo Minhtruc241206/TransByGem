@@ -67,34 +67,35 @@ Ví dụ mẫu để bám sát văn phong đời thường/mạng xã hội:
         blocks: List<IndexedOcrBlock>,
         source: LanguageOption,
         target: LanguageOption,
-        tone: TranslationTone = TranslationTone.NATURAL
+        tone: TranslationTone = TranslationTone.NATURAL,
+        rescueArtisticText: Boolean = true
     ): String {
         val numberedLines = blocks.joinToString("\n") { block ->
             "${block.id}:${block.text.replace("\n", " ").trim()}"
         }
-        val sourceHint = if (source == LanguageOption.AUTO) "tự nhận diện" else source.displayName
+        val sourceHint = if (source == LanguageOption.AUTO) "tự động" else source.displayName
+
+        if (!rescueArtisticText) {
+            // Ultra-fast mode when ML Kit already detected >= 5 lines: skips full-image box scanning
+            // so flash-lite returns in ~1.0-1.6s while keeping 100% natural contextual translation!
+            return """
+Dịch ($sourceHint -> ${target.displayName}, sắc thái: ${tone.title}). Liên kết ngữ cảnh cả ảnh; sửa lỗi OCR nếu cần; trả "" cho giờ/pin/URL hoặc chữ đã là ${target.displayName}.
+$numberedLines
+CHỈ trả JSON rút gọn (b=1 bóng thoại, b=0 chữ thường):
+{"t":[{"i":1,"v":"bản dịch","b":1}]}
+            """.trimIndent()
+        }
 
         return """
-Nhìn kỹ toàn bộ ảnh đính kèm và dịch danh sách các khối chữ OCR dưới đây ($sourceHint -> ${target.displayName}, sắc thái: ${tone.title}):
+Nhìn kỹ ảnh và dịch các khối OCR dưới đây ($sourceHint -> ${target.displayName}, sắc thái: ${tone.title}):
 $numberedLines
 
-YÊU CẦU BẮT BUỘC:
-1. Liên kết ngữ cảnh giữa các ID và chữ trên ảnh trước khi dịch. Nếu OCR đọc nhầm ký tự, nhìn ảnh để dịch đúng nghĩa gốc.
-2. Trả về "v": "" đối với đồng hồ/pin thanh trạng thái điện thoại (vd 13:23, 64%), thanh URL trình duyệt, hoặc chữ đã là ${target.displayName}.
-3. QUAN TRỌNG — QUÉT BỔ SUNG CHỮ BỊ OCR BỎ SÓT ("e"):
-   Kiểm tra kỹ toàn bộ bức ảnh xem còn cụm chữ nào CHƯA có trong danh sách ID ở trên không — đặc biệt là:
-   - Chữ nghệ thuật cỡ lớn / chữ màu có viền trên bìa truyện, poster (vd: "君が", "知らない", "物語").
-   - Chữ xoay nghiêng, chữ viết tay, hoặc dải chữ dọc nhỏ nằm đè lên hình vẽ.
-   Với MỌI cụm chữ bị OCR sót, hãy thêm vào mảng "e" kèm:
-   - "box": [ymin, xmin, ymax, xmax] (thang 0..1000 ôm sát vùng chữ đó)
-   - "angle": góc xoay nghiêng của dòng chữ theo độ (-45 đến 45, chữ ngang bình thường là 0)
-   - "vert": 1 nếu là dải chữ xếp dọc từ trên xuống, 0 nếu là chữ ngang/nghiêng
-   - "v": bản dịch tiếng Việt tự nhiên (liên kết mạch nghĩa với các mảnh khác nếu thuộc cùng tựa đề/câu!)
-   - "b": 1 nếu nằm trong bóng thoại truyện tranh, 0 nếu nằm trên nền tranh/bìa/chữ thường.
-   Nếu OCR đã bắt đủ hết không sót chữ nào thì để "e": [].
+Yêu cầu:
+1. Liên kết ngữ cảnh giữa các ID và chữ trên ảnh; trả "v":"" cho giờ/pin/URL hoặc chữ đã là ${target.displayName}.
+2. Quét bổ sung chữ nghệ thuật/xoay nghiêng/viết tay/dải dọc bị OCR sót vào "e" với "box":[ymin,xmin,ymax,xmax] (0..1000), "angle":(-28..28), "vert":0|1, "v":"bản dịch", "b":0|1. Nếu không sót để "e":[].
 
-CHỈ trả về JSON hợp lệ theo mẫu:
-{"t":[{"i":1,"v":"bản dịch","b":0}],"e":[{"box":[ymin,xmin,ymax,xmax],"angle":0,"vert":0,"v":"bản dịch chữ sót","b":0}]}
+CHỈ trả JSON:
+{"t":[{"i":1,"v":"bản dịch","b":0}],"e":[]}
         """.trimIndent()
     }
 

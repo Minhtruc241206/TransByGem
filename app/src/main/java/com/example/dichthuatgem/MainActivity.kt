@@ -143,7 +143,7 @@ class MainActivity : ComponentActivity() {
         finishAndRemoveTask()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
-        service.triggerSessionWithScreenshot(delayMs = 380L)
+        service.triggerSessionWithScreenshot(delayMs = 190L)
     }
 
     private fun openAppBatterySettings() {

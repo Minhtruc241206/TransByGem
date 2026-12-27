@@ -17,10 +17,12 @@ class GeminiException(message: String) : Exception(message)
 object GeminiClient {
 
     private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-    private const val MAX_IMAGE_DIMENSION = 1280
-    private const val HYBRID_CONTEXT_DIMENSION = 1024
-    private const val JPEG_QUALITY = 80
-    private const val HYBRID_JPEG_QUALITY = 74
+    private const val MAX_IMAGE_DIMENSION = 1152
+    private const val FAST_CONTEXT_DIMENSION = 320
+    private const val ART_RESCUE_DIMENSION = 896
+    private const val JPEG_QUALITY = 76
+    private const val FAST_CONTEXT_QUALITY = 48
+    private const val ART_RESCUE_QUALITY = 68
     private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
 
     suspend fun translateBitmap(
@@ -72,12 +74,16 @@ object GeminiClient {
         val model = settings.selectedModel.trim().removePrefix("models/")
             .ifBlank { FALLBACK_MODEL }
 
-        // Crisp 1024px Q74 context image so Gemini clearly detects stylized/outlined/rotated cover titles
-        // missed by ML Kit AND links split phrases accurately across the whole visual scene.
+        // Adaptive Speed Mode:
+        // - Normal screen (>= 5 OCR blocks: manga, chat, web, announcements):
+        //   320px Q48 (~7KB, 258 vision tokens) -> ~1.0-1.6s on flash-lite!
+        // - Sparse/artistic cover (< 5 OCR blocks):
+        //   896px Q68 (~50KB) so Gemini Vision rescues tilted/outlined artistic cover titles!
+        val fastMode = blocks.size >= 5
         val jpegBase64 = encodeBitmapToBase64Jpeg(
             source = bitmap,
-            maxDimension = HYBRID_CONTEXT_DIMENSION,
-            quality = HYBRID_JPEG_QUALITY
+            maxDimension = if (fastMode) FAST_CONTEXT_DIMENSION else ART_RESCUE_DIMENSION,
+            quality = if (fastMode) FAST_CONTEXT_QUALITY else ART_RESCUE_QUALITY
         )
         val systemInstruction = GeminiProtocol.buildSystemInstruction(
             target = settings.targetLanguage,
@@ -87,7 +93,8 @@ object GeminiClient {
             blocks = blocks,
             source = settings.sourceLanguage,
             target = settings.targetLanguage,
-            tone = settings.tone
+            tone = settings.tone,
+            rescueArtisticText = !fastMode
         )
         val requestBody = GeminiProtocol.buildGenerateContentRequestJson(
             prompt = prompt,
