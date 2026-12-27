@@ -109,6 +109,37 @@ class BubbleLayoutCalculatorTest {
         )
     }
 
+    @Test
+    fun `extracts original colored ink like Google Translate on colored text banners`() {
+        val samples = buildList {
+            // 32 white background pixels
+            repeat(32) { add(Triple(254, 253, 254)) }
+            // 12 vivid red text ink pixels (like Card 1)
+            repeat(12) { add(Triple(215, 58, 52)) }
+        }
+        val bg = BubbleLayoutCalculator.pickSeamlessBackgroundRgb(samples)
+        val (r, g, b) = BubbleLayoutCalculator.pickOriginalInkRgb(samples, bg)
+
+        assertTrue("Expected red ink color, got ($r,$g,$b)", r > 170 && g < 95 && b < 95)
+    }
+
+    @Test
+    fun `detects complex multi-color illustration background for Google-style blur inpainting`() {
+        val uniformBubble = List(36) { Triple(253, 253, 254) } + List(8) { Triple(20, 20, 22) }
+        val animeCoverArt = List(12) { Triple(235, 110, 145) } + // pink ribbon
+            List(12) { Triple(95, 165, 225) } +                  // blue sky/ocean
+            List(12) { Triple(242, 215, 185) } +                 // skin/hair highlight
+            List(8) { Triple(185, 135, 55) }                     // gold kanji fill
+
+        assertTrue(
+            "Anime cover art must trigger feathered blur inpainting",
+            BubbleLayoutCalculator.isComplexIllustrationBackground(animeCoverArt)
+        )
+        assertTrue(
+            "Clean white manga bubble must keep crisp solid fill without blur",
+            !BubbleLayoutCalculator.isComplexIllustrationBackground(uniformBubble)
+        )
+    }
     private fun assertFalseOverlap(a: PixelRect, b: PixelRect) {
         val overlapsHorizontally = a.left < b.right && a.right > b.left
         val overlapsVertically = a.top < b.bottom && a.bottom > b.top

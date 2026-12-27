@@ -165,4 +165,33 @@ class GeminiProtocolTest {
         assertEquals(190, bundle.extraRegions[0].ymin)
         assertEquals("Gửi cho Kaguya đi!", bundle.extraRegions[1].translated)
     }
+
+    @Test
+    fun `system instruction enforces native Vietnamese colloquial style and parses rotated extra art titles`() {
+        val sysPrompt = GeminiProtocol.buildSystemInstruction(LanguageOption.VIETNAMESE)
+        assertTrue(sysPrompt.contains("Dome City"))
+        assertTrue(sysPrompt.contains("liên kết các cụm chữ"))
+
+        val artCoverJson = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "parts": [
+                      {
+                        "text": "{\"t\":[{\"i\":1,\"v\":\"CÔNG CHÚA VŨ TRỤ KAGUYA\",\"b\":0}],\"e\":[{\"box\":[360,80,500,660],\"angle\":-11.5,\"vert\":0,\"v\":\"mà cậu chưa biết\",\"b\":0},{\"box\":[560,50,780,105],\"angle\":0,\"vert\":1,\"v\":\"Câu chuyện mà cậu chưa biết\",\"b\":0}]}"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val bundle = GeminiProtocol.parseHybridTranslationBundle(artCoverJson)
+        assertEquals(2, bundle.extraRegions.size)
+        assertEquals(-11.5f, bundle.extraRegions[0].rotationDeg, 0.1f)
+        assertFalse(bundle.extraRegions[0].isVertical)
+        assertTrue(bundle.extraRegions[1].isVertical)
+    }
 }

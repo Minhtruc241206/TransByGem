@@ -4,8 +4,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.ColorDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -89,8 +91,9 @@ class MainActivity : ComponentActivity() {
                 MainSettingsScreen(
                     repository = repo,
                     onOpenAssistantSettings = { openAssistantSettings() },
+                    onOpenBatterySettings = { openAppBatterySettings() },
                     onFinishAndTriggerOverlay = {
-                        triggerOverlayAndCloseWindow()
+                        triggerOverlayOrWarn()
                     }
                 )
             }
@@ -115,19 +118,39 @@ class MainActivity : ComponentActivity() {
 
         if (repo.shouldAutoTriggerOnLaunch(forceSettings = forceSettings, isAssistantActive = assistantReady)) {
             window?.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
-            triggerOverlayAndCloseWindow()
+            triggerOverlayAndCloseWindow(service!!)
             return true
         }
         return false
     }
 
-    private fun triggerOverlayAndCloseWindow() {
+    private fun triggerOverlayOrWarn() {
+        val service = GemVoiceInteractionService.instance
+        if (service != null) {
+            triggerOverlayAndCloseWindow(service)
+        } else {
+            Toast.makeText(
+                this,
+                "Dịch vụ nền vừa bị hệ thống tạm ngủ. Hãy chọn lại TransByGem trong Trợ lý mặc định (không cần nhập lại Key)!",
+                Toast.LENGTH_LONG
+            ).show()
+            openAssistantSettings()
+        }
+    }
+
+    private fun triggerOverlayAndCloseWindow(service: GemVoiceInteractionService) {
         moveTaskToBack(true)
         finishAndRemoveTask()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
-        // Wait 380ms so Xiaomi Smart Sidebar floating window disappears completely before capturing screenshot
-        GemVoiceInteractionService.instance?.triggerSessionWithScreenshot(delayMs = 380L)
+        service.triggerSessionWithScreenshot(delayMs = 380L)
+    }
+
+    private fun openAppBatterySettings() {
+        val appDetails = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", packageName, null)
+        }
+        runCatching { startActivity(appDetails) }
     }
 
     private fun openAssistantSettings() {
@@ -148,6 +171,7 @@ class MainActivity : ComponentActivity() {
 fun MainSettingsScreen(
     repository: SettingsRepository,
     onOpenAssistantSettings: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
     onFinishAndTriggerOverlay: () -> Unit
 ) {
     val context = LocalContext.current
@@ -157,6 +181,9 @@ fun MainSettingsScreen(
 
     var isAssistantActive by remember {
         mutableStateOf(GemVoiceInteractionService.isAssistantActive(context))
+    }
+    var isServiceBound by remember {
+        mutableStateOf(GemVoiceInteractionService.instance != null)
     }
     var showApiKey by remember { mutableStateOf(false) }
     var customModelInput by remember { mutableStateOf("") }
@@ -170,6 +197,7 @@ fun MainSettingsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 isAssistantActive = GemVoiceInteractionService.isAssistantActive(context)
+                isServiceBound = GemVoiceInteractionService.instance != null
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -186,11 +214,33 @@ fun MainSettingsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "TransByGem ✨",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold
-                )
+                val versionName = remember(context) {
+                    runCatching {
+                        context.packageManager.getPackageInfo(context.packageName, 0).versionName
+                    }.getOrNull() ?: "2.0.0"
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "TransByGem ✨",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = "v$versionName",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
                 Text(
                     text = "Dịch màn hình AI có hồn • Không dùng Trợ năng (An toàn 100% với App Ngân Hàng)",
                     style = MaterialTheme.typography.bodyMedium,
@@ -259,6 +309,28 @@ fun MainSettingsScreen(
                         )
                     }
 
+                    if (isAssistantActive && !isServiceBound) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF3E2A12),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "⚠ Xiaomi vừa cho dịch vụ Trợ lý ngủ đông sau thời gian dài không dùng (API Key của bạn vẫn được lưu an toàn). Bấm 'Khởi động lại Trợ lý' hoặc tắt 'Tiết kiệm pin' cho TransByGem để không bao giờ bị ngủ nữa.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFFFE0B2)
+                                )
+                                OutlinedButton(onClick = onOpenBatterySettings) {
+                                    Text("🔋 Tắt hạn chế pin Xiaomi (Không hạn chế)", maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -268,16 +340,20 @@ fun MainSettingsScreen(
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                text = if (isAssistantActive) "Cài đặt Trợ lý" else "Chọn Trợ lý mặc định",
+                                text = when {
+                                    isAssistantActive && !isServiceBound -> "🔄 Khởi động lại"
+                                    isAssistantActive -> "Cài đặt Trợ lý"
+                                    else -> "Chọn Trợ lý"
+                                },
                                 maxLines = 1
                             )
                         }
-                        if (isAssistantActive) {
+                        if (isAssistantActive && isServiceBound) {
                             Button(
                                 onClick = onFinishAndTriggerOverlay,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("🚀 Hoàn tất & Dịch", maxLines = 1)
+                                Text("🚀 Dịch ngay", maxLines = 1)
                             }
                         }
                     }
@@ -304,9 +380,14 @@ fun MainSettingsScreen(
                             fontWeight = FontWeight.Bold
                         )
                         if (settings.apiKey.isNotBlank()) {
+                            val masked = if (settings.apiKey.length > 8) {
+                                "${settings.apiKey.take(4)}••••${settings.apiKey.takeLast(4)}"
+                            } else {
+                                "✓ Đã lưu"
+                            }
                             Text(
-                                text = "✓ Đã lưu",
-                                color = Color(0xFF2E7D32),
+                                text = "✓ $masked",
+                                color = Color(0xFF4CAF50),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold
                             )

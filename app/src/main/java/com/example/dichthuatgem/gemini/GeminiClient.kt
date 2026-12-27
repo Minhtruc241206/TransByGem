@@ -18,9 +18,10 @@ object GeminiClient {
 
     private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
     private const val MAX_IMAGE_DIMENSION = 1280
-    private const val HYBRID_CONTEXT_DIMENSION = 768
+    private const val HYBRID_CONTEXT_DIMENSION = 1024
     private const val JPEG_QUALITY = 80
-    private const val HYBRID_JPEG_QUALITY = 68
+    private const val HYBRID_JPEG_QUALITY = 74
+    private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
 
     suspend fun translateBitmap(
         bitmap: Bitmap,
@@ -32,9 +33,13 @@ object GeminiClient {
         }
 
         val model = settings.selectedModel.trim().removePrefix("models/")
-            .ifBlank { "gemini-2.5-flash" }
+            .ifBlank { FALLBACK_MODEL }
 
         val jpegBase64 = encodeBitmapToBase64Jpeg(bitmap)
+        val systemInstruction = GeminiProtocol.buildSystemInstruction(
+            target = settings.targetLanguage,
+            tone = settings.tone
+        )
         val prompt = GeminiProtocol.buildPrompt(
             source = settings.sourceLanguage,
             target = settings.targetLanguage,
@@ -42,7 +47,8 @@ object GeminiClient {
         )
         val requestBody = GeminiProtocol.buildGenerateContentRequestJson(
             prompt = prompt,
-            jpegBase64 = jpegBase64
+            jpegBase64 = jpegBase64,
+            systemInstruction = systemInstruction
         )
 
         val encodedKey = URLEncoder.encode(apiKey, "UTF-8")
@@ -64,13 +70,18 @@ object GeminiClient {
         if (blocks.isEmpty()) return@withContext HybridTranslationBundle(emptyMap(), emptyList())
 
         val model = settings.selectedModel.trim().removePrefix("models/")
-            .ifBlank { "gemini-2.5-flash" }
+            .ifBlank { FALLBACK_MODEL }
 
-        // 768px Q68 (~35KB): fast ~1.7-2.2s round-trip AND sharp enough for Gemini to rescue handwritten lines!
+        // Crisp 1024px Q74 context image so Gemini clearly detects stylized/outlined/rotated cover titles
+        // missed by ML Kit AND links split phrases accurately across the whole visual scene.
         val jpegBase64 = encodeBitmapToBase64Jpeg(
             source = bitmap,
             maxDimension = HYBRID_CONTEXT_DIMENSION,
             quality = HYBRID_JPEG_QUALITY
+        )
+        val systemInstruction = GeminiProtocol.buildSystemInstruction(
+            target = settings.targetLanguage,
+            tone = settings.tone
         )
         val prompt = GeminiProtocol.buildHybridTranslationPrompt(
             blocks = blocks,
@@ -80,7 +91,8 @@ object GeminiClient {
         )
         val requestBody = GeminiProtocol.buildGenerateContentRequestJson(
             prompt = prompt,
-            jpegBase64 = jpegBase64
+            jpegBase64 = jpegBase64,
+            systemInstruction = systemInstruction
         )
 
         val encodedKey = URLEncoder.encode(apiKey, "UTF-8")
@@ -111,7 +123,7 @@ object GeminiClient {
             if (apiKey.isBlank()) {
                 throw GeminiException("Vui lòng nhập API Key trước khi kiểm tra.")
             }
-            val model = modelRaw.trim().removePrefix("models/").ifBlank { "gemini-2.5-flash" }
+            val model = modelRaw.trim().removePrefix("models/").ifBlank { FALLBACK_MODEL }
             val encodedKey = URLEncoder.encode(apiKey, "UTF-8")
             val endpoint = "$BASE_URL/models/$model:generateContent?key=$encodedKey"
             val body = """

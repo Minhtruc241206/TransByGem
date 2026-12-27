@@ -1,6 +1,8 @@
 package com.example.dichthuatgem.overlay
 
+import android.graphics.Bitmap
 import com.example.dichthuatgem.gemini.TranslatedRegion
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -12,6 +14,8 @@ data class PixelRect(
 ) {
     val width: Float get() = (right - left).coerceAtLeast(1f)
     val height: Float get() = (bottom - top).coerceAtLeast(1f)
+    val centerX: Float get() = (left + right) * 0.5f
+    val centerY: Float get() = (top + bottom) * 0.5f
 }
 
 data class OverlayBox(
@@ -21,7 +25,11 @@ data class OverlayBox(
     val translated: String,
     val fontSizePx: Float,
     val backgroundArgb: Int = 0xFFFFFFFF.toInt(),
-    val textArgb: Int = 0xFF111318.toInt()
+    val textArgb: Int = 0xFF111318.toInt(),
+    val rotationDeg: Float = 0f,
+    val isVertical: Boolean = false,
+    val blurPatch: Bitmap? = null,
+    val strokeArgb: Int? = null
 )
 
 object BubbleLayoutCalculator {
@@ -37,14 +45,12 @@ object BubbleLayoutCalculator {
         val baseW = cropRect?.width ?: screenWidth.toFloat()
         val baseH = cropRect?.height ?: screenHeight.toFloat()
 
-        // Add subtle 3px outer bleed so anti-aliased edges of original foreign letters are 100% erased
         val bleedPx = 3f
         var left = baseLeft + (region.xmin / 1000f) * baseW - bleedPx
         var top = baseTop + (region.ymin / 1000f) * baseH - bleedPx
         var right = baseLeft + (region.xmax / 1000f) * baseW + bleedPx
         var bottom = baseTop + (region.ymax / 1000f) * baseH + bleedPx
 
-        // Ensure short single-line headings have enough vertical room so diacritics never clip
         val minHeightPx = 28f
         if (bottom - top < minHeightPx) {
             val extra = (minHeightPx - (bottom - top)) / 2f
@@ -59,10 +65,16 @@ object BubbleLayoutCalculator {
             bottom = bottom.coerceIn(20f, screenHeight.toFloat())
         )
 
+        val isVert = region.isVertical ||
+            (!region.isBubble && clamped.height > clamped.width * 2.5f && clamped.width < 110f)
+
+        val layoutW = if (isVert) clamped.height else clamped.width
+        val layoutH = if (isVert) clamped.width else clamped.height
+
         val fontPx = calculateOptimalFontSizePx(
             text = region.translated,
-            boxWidthPx = clamped.width,
-            boxHeightPx = clamped.height,
+            boxWidthPx = layoutW,
+            boxHeightPx = layoutH,
             isBubble = region.isBubble
         )
 
@@ -71,7 +83,9 @@ object BubbleLayoutCalculator {
             isBubble = region.isBubble,
             original = region.original,
             translated = region.translated,
-            fontSizePx = fontPx
+            fontSizePx = fontPx,
+            rotationDeg = if (isVert) 90f else region.rotationDeg,
+            isVertical = isVert
         )
     }
 
@@ -82,6 +96,10 @@ object BubbleLayoutCalculator {
         repeat(4) {
             for (i in rects.indices) {
                 for (j in i + 1 until rects.size) {
+                    // Skip axis-aligned shrinking for rotated artistic titles so tilted boxes stay full size
+                    if (abs(boxes[i].rotationDeg) > 4f && !boxes[i].isVertical) continue
+                    if (abs(boxes[j].rotationDeg) > 4f && !boxes[j].isVertical) continue
+
                     val a = rects[i]
                     val b = rects[j]
                     val overlapX = min(a.right, b.right) - max(a.left, b.left)
@@ -114,12 +132,14 @@ object BubbleLayoutCalculator {
 
         return boxes.mapIndexed { idx, box ->
             val r = rects[idx]
+            val layoutW = if (box.isVertical) r.height else r.width
+            val layoutH = if (box.isVertical) r.width else r.height
             box.copy(
                 rect = r,
                 fontSizePx = calculateOptimalFontSizePx(
                     text = box.translated,
-                    boxWidthPx = r.width,
-                    boxHeightPx = r.height,
+                    boxWidthPx = layoutW,
+                    boxHeightPx = layoutH,
                     isBubble = box.isBubble
                 )
             )
@@ -132,14 +152,13 @@ object BubbleLayoutCalculator {
         boxHeightPx: Float,
         isBubble: Boolean
     ): Float {
-        // Fill almost the entire box cleanly so text looks native and bold inside the speech bubble
         val padRatioW = if (isBubble) 0.94f else 0.97f
         val padRatioH = if (isBubble) 0.94f else 0.96f
         val usableW = (boxWidthPx * padRatioW).coerceAtLeast(24f)
         val usableH = (boxHeightPx * padRatioH).coerceAtLeast(18f)
 
         val minFont = 12f
-        val maxFont = minOf(68f, usableH * 0.88f).coerceAtLeast(minFont)
+        val maxFont = minOf(84f, usableH * 0.88f).coerceAtLeast(minFont)
 
         var low = minFont
         var high = maxFont
@@ -158,14 +177,29 @@ object BubbleLayoutCalculator {
     }
 
     /**
-     * Picks the true paper/bubble background color from interior pixel samples so the
-     * background mask blends 100% invisibly with zero visible rectangle/pill tint.
+     * Detects whether the background behind text is complex multi-color artwork/illustration
+     * (requiring Google-style feathered Gaussian blur inpainting) versus a uniform comic bubble/card.
      */
+    fun isComplexIllustrationBackground(samples: List<Triple<Int, Int, Int>>): Boolean {
+        if (samples.size < 9) return false
+        val buckets = HashMap<Int, Int>()
+        for ((r, g, b) in samples) {
+            val key = ((r / 24) shl 8) or ((g / 24) shl 4) or (b / 24)
+            buckets[key] = (buckets[key] ?: 0) + 1
+        }
+        val sortedCounts = buckets.values.sortedDescending()
+        val topOne = sortedCounts.getOrElse(0) { 0 }
+        val topTwo = topOne + sortedCounts.getOrElse(1) { 0 }
+
+        // A uniform bubble/card consists almost entirely of 1 background color + 1 ink color (>= 78% combined).
+        // Complex illustration artwork (ribbons, hair, sky, gradients) scatters across >= 3-4 color clusters.
+        return topOne.toFloat() / samples.size < 0.56f &&
+            topTwo.toFloat() / samples.size < 0.76f
+    }
+
     fun pickSeamlessBackgroundRgb(samples: List<Triple<Int, Int, Int>>): Triple<Int, Int, Int> {
         if (samples.isEmpty()) return Triple(255, 255, 255)
 
-        // 1. If a substantial fraction (>=30%) of interior pixels are clean white paper/bubble,
-        // snap directly to that crisp white so white comic bubbles never get tinted beige/gray!
         val whitePixels = samples.filter { (r, g, b) ->
             val maxC = maxOf(r, g, b)
             val minC = minOf(r, g, b)
@@ -182,8 +216,6 @@ object BubbleLayoutCalculator {
             }
         }
 
-        // 2. Otherwise quantize into 16-level RGB buckets and pick the dominant mode bucket
-        // (background paper/UI fill always outnumbers thin letter-stroke ink pixels).
         val buckets = HashMap<Int, MutableList<Triple<Int, Int, Int>>>()
         for (px in samples) {
             val key = ((px.first / 16) shl 8) or ((px.second / 16) shl 4) or (px.third / 16)
@@ -194,6 +226,40 @@ object BubbleLayoutCalculator {
         val g = dominant.sumOf { it.second } / dominant.size
         val b = dominant.sumOf { it.third } / dominant.size
         return Triple(r, g, b)
+    }
+
+    fun pickOriginalInkRgb(
+        samples: List<Triple<Int, Int, Int>>,
+        bgRgb: Triple<Int, Int, Int>
+    ): Triple<Int, Int, Int> {
+        val bgLum = 0.299 * bgRgb.first + 0.587 * bgRgb.second + 0.114 * bgRgb.third
+        val fallback = if (bgLum > 140.0) Triple(17, 19, 24) else Triple(248, 250, 252)
+        if (samples.isEmpty()) return fallback
+
+        val scored = samples.map { px ->
+            val dist = abs(px.first - bgRgb.first) +
+                abs(px.second - bgRgb.second) +
+                abs(px.third - bgRgb.third)
+            px to dist
+        }.filter { it.second >= 95 }
+            .sortedByDescending { it.second }
+
+        if (scored.size < 3) return fallback
+
+        val topCount = (scored.size * 0.45f).toInt().coerceAtLeast(3)
+        val topInk = scored.take(topCount)
+        val r = topInk.sumOf { it.first.first } / topInk.size
+        val g = topInk.sumOf { it.first.second } / topInk.size
+        val b = topInk.sumOf { it.first.third } / topInk.size
+
+        val inkLum = 0.299 * r + 0.587 * g + 0.114 * b
+        return if (abs(inkLum - bgLum) >= 55.0) {
+            Triple(r, g, b)
+        } else if (bgLum > 140.0) {
+            Triple((r * 0.65f).toInt(), (g * 0.65f).toInt(), (b * 0.65f).toInt())
+        } else {
+            fallback
+        }
     }
 
     private fun fitsInBox(
@@ -217,7 +283,6 @@ object BubbleLayoutCalculator {
             var linesInParagraph = 1
             for (word in words) {
                 if (word.length > maxCharsPerLine) {
-                    // Never split normal Vietnamese/character words mid-word (e.g. "Phải" or "Tsukuyomi")!
                     if (word.length <= 14 || maxCharsPerLine < 5) return false
                     val wrappedWordLines = (word.length + maxCharsPerLine - 1) / maxCharsPerLine
                     linesInParagraph += wrappedWordLines - 1

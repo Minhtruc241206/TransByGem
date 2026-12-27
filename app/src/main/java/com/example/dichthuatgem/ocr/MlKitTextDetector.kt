@@ -2,6 +2,7 @@ package com.example.dichthuatgem.ocr
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Point
 import com.example.dichthuatgem.overlay.PixelRect
 import com.example.dichthuatgem.settings.LanguageOption
 import com.google.mlkit.vision.common.InputImage
@@ -19,6 +20,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -57,9 +60,49 @@ object MlKitTextDetector {
         }
         val baseOffsetY = if (trimmedBitmap === safeBitmap) 0f else activeTop.toFloat()
 
-        // If tall page (> 1150px), split into 2 overlapping horizontal bands in parallel
-        // so ML Kit doesn't downscale tiny vertical manga bubbles below detection threshold!
-        val rawBlocks: List<RawOcrBlock> = if (trimmedBitmap.height > 1150) {
+        // Pass 1: Crisp native bands + Pass 2: Contrast-boosted grayscale pass in parallel
+        // so low-contrast pastel/outlined/vertical text on anime artwork is also caught!
+        val primaryBlocks: List<RawOcrBlock> = coroutineScope {
+            val nativeDef = async {
+                detectOnTrimmedBands(trimmedBitmap, sourceLanguage, baseOffsetY)
+            }
+            val enhancedDef = async {
+                val contrastBmp = createContrastEnhancedBitmap(trimmedBitmap)
+                try {
+                    val scaleBack = trimmedBitmap.width.toFloat() / contrastBmp.width.coerceAtLeast(1).toFloat()
+                    runSingleRecognizer(
+                        bitmap = contrastBmp,
+                        sourceLanguage = sourceLanguage,
+                        offsetY = baseOffsetY,
+                        coordScale = scaleBack
+                    )
+                } finally {
+                    if (contrastBmp !== trimmedBitmap) contrastBmp.recycle()
+                }
+            }
+            deduplicateBlocks(nativeDef.await() + enhancedDef.await())
+        }
+
+        if (trimmedBitmap !== safeBitmap) {
+            trimmedBitmap.recycle()
+        }
+        if (safeBitmap !== bitmap) {
+            safeBitmap.recycle()
+        }
+
+        OcrBlockMerger.mergeAndIndex(
+            rawBlocks = primaryBlocks,
+            imageWidth = bitmap.width,
+            imageHeight = bitmap.height
+        )
+    }
+
+    private suspend fun detectOnTrimmedBands(
+        trimmedBitmap: Bitmap,
+        sourceLanguage: LanguageOption,
+        baseOffsetY: Float
+    ): List<RawOcrBlock> {
+        return if (trimmedBitmap.height > 1150) {
             val topBandH = (trimmedBitmap.height * 0.56f).toInt().coerceAtMost(trimmedBitmap.height)
             val bottomStartY = (trimmedBitmap.height * 0.44f).toInt().coerceAtLeast(0)
             val bottomBandH = (trimmedBitmap.height - bottomStartY).coerceAtLeast(1)
@@ -80,19 +123,26 @@ object MlKitTextDetector {
         } else {
             runLanguageRecognizers(trimmedBitmap, sourceLanguage, offsetY = baseOffsetY)
         }
+    }
 
-        if (trimmedBitmap !== safeBitmap) {
-            trimmedBitmap.recycle()
+    private suspend fun runSingleRecognizer(
+        bitmap: Bitmap,
+        sourceLanguage: LanguageOption,
+        offsetY: Float,
+        coordScale: Float
+    ): List<RawOcrBlock> {
+        val inputImage = InputImage.fromBitmap(bitmap, 0)
+        val recognizer = when (sourceLanguage) {
+            LanguageOption.CHINESE -> chineseRecognizer
+            LanguageOption.KOREAN -> koreanRecognizer
+            LanguageOption.ENGLISH,
+            LanguageOption.FRENCH,
+            LanguageOption.VIETNAMESE,
+            LanguageOption.THAI -> latinRecognizer
+            LanguageOption.JAPANESE,
+            LanguageOption.AUTO -> japaneseRecognizer
         }
-        if (safeBitmap !== bitmap) {
-            safeBitmap.recycle()
-        }
-
-        OcrBlockMerger.mergeAndIndex(
-            rawBlocks = rawBlocks,
-            imageWidth = bitmap.width,
-            imageHeight = bitmap.height
-        )
+        return recognizeWith(recognizer, inputImage, offsetY, coordScale)
     }
 
     private suspend fun runLanguageRecognizers(
@@ -119,6 +169,42 @@ object MlKitTextDetector {
                 primary + koreanOnly
             }
         }
+    }
+
+    /**
+     * Produces a high-contrast grayscale bitmap (S-curve stretch around midtones)
+     * so outlined gold/pastel characters and faint vertical text strips stand out for ML Kit.
+     */
+    private fun createContrastEnhancedBitmap(src: Bitmap): Bitmap {
+        val maxSide = max(src.width, src.height)
+        val targetScale = if (maxSide > 1280) 1280f / maxSide.toFloat() else 1f
+        val w = (src.width * targetScale).toInt().coerceAtLeast(16)
+        val h = (src.height * targetScale).toInt().coerceAtLeast(16)
+        val scaled = if (w != src.width || h != src.height) {
+            Bitmap.createScaledBitmap(src, w, h, true)
+        } else {
+            src
+        }
+
+        val pixels = IntArray(w * h)
+        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+        if (scaled !== src) scaled.recycle()
+
+        for (i in pixels.indices) {
+            val c = pixels[i]
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            val lum = (r * 77 + g * 150 + b * 29) shr 8
+            val sat = maxOf(r, g, b) - minOf(r, g, b)
+            // Darken saturated colored text fills (like gold/red/pink strokes) against white outlines
+            val adjusted = (lum - (sat * 3) / 8).coerceIn(0, 255)
+            // Strong S-curve contrast stretch around midpoint 145
+            val stretched = (((adjusted - 145) * 19) / 10 + 145).coerceIn(0, 255)
+            pixels[i] = (0xFF shl 24) or (stretched shl 16) or (stretched shl 8) or stretched
+        }
+
+        return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
     }
 
     private fun findActiveVerticalRange(bitmap: Bitmap): Pair<Int, Int> {
@@ -178,12 +264,13 @@ object MlKitTextDetector {
     private suspend fun recognizeWith(
         recognizer: TextRecognizer,
         image: InputImage,
-        offsetY: Float
+        offsetY: Float,
+        coordScale: Float = 1f
     ): List<RawOcrBlock> = suspendCancellableCoroutine { cont ->
         recognizer.process(image)
             .addOnSuccessListener { visionText ->
                 if (cont.isActive) {
-                    cont.resume(extractBlocks(visionText, offsetY))
+                    cont.resume(extractBlocks(visionText, offsetY, coordScale))
                 }
             }
             .addOnFailureListener {
@@ -193,25 +280,109 @@ object MlKitTextDetector {
             }
     }
 
-    private fun extractBlocks(visionText: Text, offsetY: Float): List<RawOcrBlock> {
+    private fun extractBlocks(
+        visionText: Text,
+        offsetY: Float,
+        coordScale: Float
+    ): List<RawOcrBlock> {
         val result = ArrayList<RawOcrBlock>()
         for (block in visionText.textBlocks) {
-            val rect = block.boundingBox ?: continue
-            val text = block.text.trim()
-            if (text.isBlank()) continue
-            result.add(
-                RawOcrBlock(
-                    rect = PixelRect(
-                        left = rect.left.toFloat(),
-                        top = rect.top.toFloat() + offsetY,
-                        right = rect.right.toFloat(),
-                        bottom = rect.bottom.toFloat() + offsetY
-                    ),
-                    text = text
+            val lines = block.lines
+            if (lines.isNotEmpty()) {
+                for (line in lines) {
+                    val parsed = extractOrientedLine(line, offsetY, coordScale) ?: continue
+                    result.add(parsed)
+                }
+            } else {
+                val rect = block.boundingBox ?: continue
+                val text = block.text.trim()
+                if (text.isBlank()) continue
+                result.add(
+                    RawOcrBlock(
+                        rect = PixelRect(
+                            left = rect.left * coordScale,
+                            top = rect.top * coordScale + offsetY,
+                            right = rect.right * coordScale,
+                            bottom = rect.bottom * coordScale + offsetY
+                        ),
+                        text = text
+                    )
                 )
-            )
+            }
         }
         return result
+    }
+
+    private fun extractOrientedLine(
+        line: Text.Line,
+        offsetY: Float,
+        coordScale: Float
+    ): RawOcrBlock? {
+        val text = line.text.trim()
+        if (text.isBlank()) return null
+        val corners: Array<Point>? = line.cornerPoints
+        val bbox = line.boundingBox
+
+        if (corners != null && corners.size == 4) {
+            val p0 = corners[0]
+            val p1 = corners[1]
+            val p2 = corners[2]
+            val p3 = corners[3]
+
+            val cx = ((p0.x + p1.x + p2.x + p3.x) * 0.25f) * coordScale
+            val cy = ((p0.y + p1.y + p2.y + p3.y) * 0.25f) * coordScale + offsetY
+
+            val edgeW = hypot((p1.x - p0.x).toDouble(), (p1.y - p0.y).toDouble()).toFloat() * coordScale
+            val edgeH = hypot((p3.x - p0.x).toDouble(), (p3.y - p0.y).toDouble()).toFloat() * coordScale
+            val rawAngle = Math.toDegrees(atan2((p1.y - p0.y).toDouble(), (p1.x - p0.x).toDouble())).toFloat()
+
+            // Vertical Japanese line (ML Kit often reports ~90° or -90° along vertical baseline)
+            if (abs(rawAngle) in 68f..112f) {
+                val verticalW = min(edgeW, edgeH).coerceAtLeast(10f)
+                val verticalH = max(edgeW, edgeH).coerceAtLeast(14f)
+                return RawOcrBlock(
+                    rect = PixelRect(
+                        left = cx - verticalW * 0.5f,
+                        top = cy - verticalH * 0.5f,
+                        right = cx + verticalW * 0.5f,
+                        bottom = cy + verticalH * 0.5f
+                    ),
+                    text = text,
+                    rotationDeg = 0f,
+                    isVertical = verticalH > verticalW * 1.8f && text.length >= 2
+                )
+            }
+
+            // Tilted horizontal/artistic line (-45° .. +45°)
+            if (abs(rawAngle) <= 45f && edgeW >= 6f && edgeH >= 6f) {
+                val normalizedAngle = if (abs(rawAngle) < 1.8f) 0f else rawAngle
+                return RawOcrBlock(
+                    rect = PixelRect(
+                        left = cx - edgeW * 0.5f,
+                        top = cy - edgeH * 0.5f,
+                        right = cx + edgeW * 0.5f,
+                        bottom = cy + edgeH * 0.5f
+                    ),
+                    text = text,
+                    rotationDeg = normalizedAngle,
+                    isVertical = edgeH > edgeW * 2.2f && text.length >= 2
+                )
+            }
+        }
+
+        val fallbackBox = bbox ?: return null
+        val fallbackAngle = line.angle.let { if (abs(it) <= 45f && abs(it) >= 1.8f) it else 0f }
+        return RawOcrBlock(
+            rect = PixelRect(
+                left = fallbackBox.left * coordScale,
+                top = fallbackBox.top * coordScale + offsetY,
+                right = fallbackBox.right * coordScale,
+                bottom = fallbackBox.bottom * coordScale + offsetY
+            ),
+            text = text,
+            rotationDeg = fallbackAngle,
+            isVertical = fallbackBox.height() > fallbackBox.width() * 2.2f && text.length >= 2
+        )
     }
 
     private fun containsHangul(text: String): Boolean =

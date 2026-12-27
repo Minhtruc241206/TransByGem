@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -122,6 +123,7 @@ fun CircleToSearchOverlay(
     var activeSelectionRect by remember(sessionId) { mutableStateOf<PixelRect?>(null) }
     var errorMessage by remember(sessionId) { mutableStateOf<String?>(null) }
     var translationJob by remember(sessionId) { mutableStateOf<Job?>(null) }
+    var autoTriggered by remember(sessionId) { mutableStateOf(false) }
 
     val dragPoints = remember(sessionId) { mutableStateListOf<Pair<Float, Float>>() }
 
@@ -189,12 +191,18 @@ fun CircleToSearchOverlay(
                         val mappedOcr = ocrBlocks.mapNotNull { block ->
                             val tr = translations[block.id] ?: return@mapNotNull null
 
+                            val isVert = block.isVertical ||
+                                (!tr.isBubble && block.rect.height > block.rect.width * 2.5f && block.rect.width < 110f)
+                            val rotDeg = if (isVert) 90f else block.rotationDeg
+
                             val seedBox = OverlayBox(
                                 rect = block.rect,
                                 isBubble = tr.isBubble,
                                 original = block.text,
                                 translated = tr.translated,
-                                fontSizePx = 24f
+                                fontSizePx = 24f,
+                                rotationDeg = rotDeg,
+                                isVertical = isVert
                             )
                             val colored = BitmapColorSampler.enrichColors(targetBitmap, listOf(seedBox)).first()
 
@@ -212,6 +220,9 @@ fun CircleToSearchOverlay(
                                 bottom = (baseTop + (expandedBmpRect.bottom / bmpH) * baseH).coerceIn(16f, h.toFloat())
                             )
 
+                            val layoutW = if (isVert) screenRect.height else screenRect.width
+                            val layoutH = if (isVert) screenRect.width else screenRect.height
+
                             OverlayBox(
                                 rect = screenRect,
                                 isBubble = tr.isBubble,
@@ -219,12 +230,16 @@ fun CircleToSearchOverlay(
                                 translated = tr.translated,
                                 fontSizePx = BubbleLayoutCalculator.calculateOptimalFontSizePx(
                                     text = tr.translated,
-                                    boxWidthPx = screenRect.width,
-                                    boxHeightPx = screenRect.height,
+                                    boxWidthPx = layoutW,
+                                    boxHeightPx = layoutH,
                                     isBubble = tr.isBubble
                                 ),
                                 backgroundArgb = colored.backgroundArgb,
-                                textArgb = colored.textArgb
+                                textArgb = colored.textArgb,
+                                rotationDeg = rotDeg,
+                                isVertical = isVert,
+                                blurPatch = colored.blurPatch,
+                                strokeArgb = colored.strokeArgb
                             )
                         }
 
@@ -297,6 +312,18 @@ fun CircleToSearchOverlay(
                 isTranslating = false
                 activeSelectionRect = null
             }
+        }
+    }
+
+    // Auto-trigger full-screen translation immediately once screenshot & layout are ready (zero extra tap!)
+    LaunchedEffect(sessionId, screenshotState, containerSize) {
+        if (!autoTriggered &&
+            screenshotState is ScreenshotState.Ready &&
+            containerSize.width > 0 &&
+            settingsRepository.settings.value.apiKey.isNotBlank()
+        ) {
+            autoTriggered = true
+            runTranslation(screenshotState.bitmap, cropRectOnScreen = null)
         }
     }
 
@@ -452,51 +479,100 @@ fun CircleToSearchOverlay(
                     }
                 }
 
-                // 3. Seamless Borderless Text Overlay (NO visible box frames or borders!)
+                // 3. Google-Style Feathered Blur Inpainting + Rotated / Vertical / Halo Text Overlay
                 if (!showOriginal) {
                     overlayBoxes.forEach { box ->
-                        val boxWidthDp = with(density) { box.rect.width.toDp() }
-                        val boxHeightDp = with(density) { box.rect.height.toDp() }
+                        val layoutWidthPx = if (box.isVertical) box.rect.height else box.rect.width
+                        val layoutHeightPx = if (box.isVertical) box.rect.width else box.rect.height
+                        val offsetX = (box.rect.centerX - layoutWidthPx * 0.5f).roundToInt()
+                        val offsetY = (box.rect.centerY - layoutHeightPx * 0.5f).roundToInt()
+
+                        val boxWidthDp = with(density) { layoutWidthPx.toDp() }
+                        val boxHeightDp = with(density) { layoutHeightPx.toDp() }
                         val fontSp = with(density) { box.fontSizePx.toSp() }
                         val lineHeightSp = with(density) { (box.fontSizePx * 1.13f).toSp() }
 
-                        // Subtle corner tuck so bubble mask stays inside curved comic balloon ink lines
-                        // while remaining 100% invisible against the matched paper/bubble background color
-                        val maskShape = if (box.isBubble) {
-                            RoundedCornerShape(percent = 18)
-                        } else {
-                            RoundedCornerShape(2.dp)
+                        val maskShape = when {
+                            box.blurPatch != null -> RoundedCornerShape(10.dp)
+                            box.isBubble -> RoundedCornerShape(percent = 18)
+                            else -> RoundedCornerShape(2.dp)
                         }
 
                         val alignCenter = box.isBubble ||
-                            (box.rect.width < 360f && !box.translated.contains('\n'))
+                            box.blurPatch != null ||
+                            box.isVertical ||
+                            (layoutWidthPx < 360f && !box.translated.contains('\n'))
 
                         Box(
                             modifier = Modifier
-                                .offset {
-                                    IntOffset(
-                                        box.rect.left.roundToInt(),
-                                        box.rect.top.roundToInt()
-                                    )
-                                }
+                                .offset { IntOffset(offsetX, offsetY) }
                                 .size(width = boxWidthDp, height = boxHeightDp)
+                                .graphicsLayer {
+                                    rotationZ = box.rotationDeg
+                                }
                                 .clip(maskShape)
                                 .clipToBounds()
-                                .background(Color(box.backgroundArgb))
+                                .then(
+                                    if (box.blurPatch == null) {
+                                        Modifier.background(Color(box.backgroundArgb))
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .clickable { selectedBox = box }
-                                .padding(horizontal = 1.dp, vertical = 0.5.dp),
-                            contentAlignment = if (alignCenter) Alignment.Center else Alignment.CenterStart
                         ) {
-                            Text(
-                                text = box.translated,
-                                style = tightOverlayTextStyle,
-                                color = Color(box.textArgb),
-                                fontSize = fontSp,
-                                lineHeight = lineHeightSp,
-                                fontWeight = if (box.isBubble) FontWeight.Bold else FontWeight.SemiBold,
-                                textAlign = if (alignCenter) TextAlign.Center else TextAlign.Start,
-                                overflow = TextOverflow.Clip
-                            )
+                            // Soft feathered Gaussian blur patch for complex illustration backgrounds
+                            box.blurPatch?.let { patch ->
+                                val patchImg = remember(patch) { patch.asImageBitmap() }
+                                Image(
+                                    bitmap = patchImg,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.FillBounds,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 2.dp, vertical = 0.5.dp),
+                                contentAlignment = if (alignCenter) Alignment.Center else Alignment.CenterStart
+                            ) {
+                                // Contrasting halo outline underlay on complex artwork backgrounds
+                                box.strokeArgb?.let { haloArgb ->
+                                    Text(
+                                        text = box.translated,
+                                        style = tightOverlayTextStyle.copy(
+                                            drawStyle = Stroke(
+                                                width = (box.fontSizePx * 0.14f).coerceIn(2.2f, 6.5f),
+                                                join = StrokeJoin.Round,
+                                                cap = StrokeCap.Round
+                                            )
+                                        ),
+                                        color = Color(haloArgb),
+                                        fontSize = fontSp,
+                                        lineHeight = lineHeightSp,
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = if (alignCenter) TextAlign.Center else TextAlign.Start,
+                                        overflow = TextOverflow.Clip
+                                    )
+                                }
+
+                                Text(
+                                    text = box.translated,
+                                    style = tightOverlayTextStyle,
+                                    color = Color(box.textArgb),
+                                    fontSize = fontSp,
+                                    lineHeight = lineHeightSp,
+                                    fontWeight = if (box.isBubble || box.blurPatch != null) {
+                                        FontWeight.Bold
+                                    } else {
+                                        FontWeight.SemiBold
+                                    },
+                                    textAlign = if (alignCenter) TextAlign.Center else TextAlign.Start,
+                                    overflow = TextOverflow.Clip
+                                )
+                            }
                         }
                     }
                 }
@@ -1043,7 +1119,9 @@ private fun sampleColorsInScreenSpace(
     return boxes.mapIndexed { idx, originalBox ->
         originalBox.copy(
             backgroundArgb = colored[idx].backgroundArgb,
-            textArgb = colored[idx].textArgb
+            textArgb = colored[idx].textArgb,
+            blurPatch = colored[idx].blurPatch,
+            strokeArgb = colored[idx].strokeArgb
         )
     }
 }
