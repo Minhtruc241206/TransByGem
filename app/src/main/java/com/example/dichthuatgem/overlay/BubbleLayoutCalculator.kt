@@ -65,16 +65,16 @@ object BubbleLayoutCalculator {
             bottom = bottom.coerceIn(20f, screenHeight.toFloat())
         )
 
-        val isVert = region.isVertical ||
-            (!region.isBubble && clamped.height > clamped.width * 2.5f && clamped.width < 110f)
-
-        val layoutW = if (isVert) clamped.height else clamped.width
-        val layoutH = if (isVert) clamped.width else clamped.height
+        // Always render Vietnamese upright (never rotated 90° sideways so user never has to tilt phone!).
+        // Keep only gentle tilt (-28°..+28°) for slightly slanted cover titles.
+        val uprightRotation = region.rotationDeg.coerceIn(-28f, 28f).let {
+            if (kotlin.math.abs(it) < 2f) 0f else it
+        }
 
         val fontPx = calculateOptimalFontSizePx(
             text = region.translated,
-            boxWidthPx = layoutW,
-            boxHeightPx = layoutH,
+            boxWidthPx = clamped.width,
+            boxHeightPx = clamped.height,
             isBubble = region.isBubble
         )
 
@@ -84,8 +84,8 @@ object BubbleLayoutCalculator {
             original = region.original,
             translated = region.translated,
             fontSizePx = fontPx,
-            rotationDeg = if (isVert) 90f else region.rotationDeg,
-            isVertical = isVert
+            rotationDeg = uprightRotation,
+            isVertical = false
         )
     }
 

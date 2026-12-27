@@ -140,6 +140,29 @@ class BubbleLayoutCalculatorTest {
             !BubbleLayoutCalculator.isComplexIllustrationBackground(uniformBubble)
         )
     }
+
+    @Test
+    fun `vertical Japanese speech bubbles always render upright horizontally without 90 degree sideways rotation`() {
+        val tallBubble = TranslatedRegion(
+            ymin = 200,
+            xmin = 700,
+            ymax = 520,
+            xmax = 790,
+            isBubble = true,
+            original = "おやすみ",
+            translated = "Ngủ ngon",
+            rotationDeg = 0f,
+            isVertical = true
+        )
+
+        val mapped = BubbleLayoutCalculator.mapRegionToScreen(
+            region = tallBubble,
+            screenWidth = 1080,
+            screenHeight = 2400
+        )
+
+        assertTrue("Expected upright 0 deg text, got ${mapped.rotationDeg}", mapped.rotationDeg == 0f)
+    }
     private fun assertFalseOverlap(a: PixelRect, b: PixelRect) {
         val overlapsHorizontally = a.left < b.right && a.right > b.left
         val overlapsVertically = a.top < b.bottom && a.bottom > b.top

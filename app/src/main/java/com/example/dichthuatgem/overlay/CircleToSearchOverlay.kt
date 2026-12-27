@@ -191,9 +191,10 @@ fun CircleToSearchOverlay(
                         val mappedOcr = ocrBlocks.mapNotNull { block ->
                             val tr = translations[block.id] ?: return@mapNotNull null
 
-                            val isVert = block.isVertical ||
-                                (!tr.isBubble && block.rect.height > block.rect.width * 2.5f && block.rect.width < 110f)
-                            val rotDeg = if (isVert) 90f else block.rotationDeg
+                            // Always render Vietnamese upright (never rotated 90° sideways!)
+                            val rotDeg = block.rotationDeg.coerceIn(-28f, 28f).let {
+                                if (kotlin.math.abs(it) < 2f) 0f else it
+                            }
 
                             val seedBox = OverlayBox(
                                 rect = block.rect,
@@ -202,7 +203,7 @@ fun CircleToSearchOverlay(
                                 translated = tr.translated,
                                 fontSizePx = 24f,
                                 rotationDeg = rotDeg,
-                                isVertical = isVert
+                                isVertical = false
                             )
                             val colored = BitmapColorSampler.enrichColors(targetBitmap, listOf(seedBox)).first()
 
@@ -220,9 +221,6 @@ fun CircleToSearchOverlay(
                                 bottom = (baseTop + (expandedBmpRect.bottom / bmpH) * baseH).coerceIn(16f, h.toFloat())
                             )
 
-                            val layoutW = if (isVert) screenRect.height else screenRect.width
-                            val layoutH = if (isVert) screenRect.width else screenRect.height
-
                             OverlayBox(
                                 rect = screenRect,
                                 isBubble = tr.isBubble,
@@ -230,14 +228,14 @@ fun CircleToSearchOverlay(
                                 translated = tr.translated,
                                 fontSizePx = BubbleLayoutCalculator.calculateOptimalFontSizePx(
                                     text = tr.translated,
-                                    boxWidthPx = layoutW,
-                                    boxHeightPx = layoutH,
+                                    boxWidthPx = screenRect.width,
+                                    boxHeightPx = screenRect.height,
                                     isBubble = tr.isBubble
                                 ),
                                 backgroundArgb = colored.backgroundArgb,
                                 textArgb = colored.textArgb,
                                 rotationDeg = rotDeg,
-                                isVertical = isVert,
+                                isVertical = false,
                                 blurPatch = colored.blurPatch,
                                 strokeArgb = colored.strokeArgb
                             )
