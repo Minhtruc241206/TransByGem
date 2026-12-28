@@ -41,7 +41,8 @@ object OcrDetectionEngine {
 
     suspend fun detect(
         bitmap: Bitmap,
-        sourceLanguage: LanguageOption
+        sourceLanguage: LanguageOption,
+        trimLetterbox: Boolean = true
     ): List<DetectedTextBlock> = withContext(Dispatchers.Default) {
         val safe = if (bitmap.config == Bitmap.Config.HARDWARE) {
             bitmap.copy(Bitmap.Config.ARGB_8888, false)
@@ -49,9 +50,9 @@ object OcrDetectionEngine {
             bitmap
         }
 
-        val (activeTop, activeBottom) = trimLetterboxRange(safe)
+        val (activeTop, activeBottom) = if (trimLetterbox) trimLetterboxRange(safe) else 0 to safe.height
         val activeH = (activeBottom - activeTop).coerceAtLeast(1)
-        val trimmed = if (activeTop > 40 || (safe.height - activeBottom) > 40) {
+        val trimmed = if (trimLetterbox && (activeTop > 40 || (safe.height - activeBottom) > 40)) {
             Bitmap.createBitmap(safe, 0, activeTop, safe.width, activeH)
         } else {
             safe
@@ -325,32 +326,34 @@ object OcrDetectionEngine {
         return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
     }
 
-    private fun trimLetterboxRange(bitmap: Bitmap): Pair<Int, Int> {
+    internal fun trimLetterboxRange(bitmap: Bitmap): Pair<Int, Int> {
         val w = bitmap.width
         val h = bitmap.height
         if (w < 32 || h < 200) return 0 to h
 
+        val topRef = bitmap.getPixel(w / 2, 2)
+        val botRef = bitmap.getPixel(w / 2, h - 3)
+
         val step = 12
         var top = 0
-        while (top < h / 2 && isUniformRow(bitmap, top)) top += step
+        while (top < h / 2 && matchesBorderRow(bitmap, top, topRef)) top += step
         top = (top - step).coerceAtLeast(0)
 
         var bottom = h - 1
-        while (bottom > h / 2 && isUniformRow(bitmap, bottom)) bottom -= step
+        while (bottom > h / 2 && matchesBorderRow(bitmap, bottom, botRef)) bottom -= step
         bottom = (bottom + step + 1).coerceAtMost(h)
 
         return if (bottom - top >= 120) top to bottom else 0 to h
     }
 
-    private fun isUniformRow(bitmap: Bitmap, y: Int): Boolean {
+    private fun matchesBorderRow(bitmap: Bitmap, y: Int, refPixel: Int): Boolean {
         val w = bitmap.width
-        val first = bitmap.getPixel(w / 8, y)
-        val r0 = Color.red(first)
-        val g0 = Color.green(first)
-        val b0 = Color.blue(first)
+        val r0 = Color.red(refPixel)
+        val g0 = Color.green(refPixel)
+        val b0 = Color.blue(refPixel)
         for (i in 1..10) {
             val c = bitmap.getPixel((w * i) / 11, y)
-            if (abs(Color.red(c) - r0) > 14 || abs(Color.green(c) - g0) > 14 || abs(Color.blue(c) - b0) > 14) {
+            if (abs(Color.red(c) - r0) > 16 || abs(Color.green(c) - g0) > 16 || abs(Color.blue(c) - b0) > 16) {
                 return false
             }
         }

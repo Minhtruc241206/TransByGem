@@ -48,22 +48,11 @@ enum class TranslationTone(val title: String, val shortLabel: String, val instru
     NATURAL(
         "Tự nhiên & Có hồn",
         "Tự nhiên",
-        "Dịch mượt mà, tự nhiên, giàu cảm xúc và có hồn như người bản xứ nói chuyện đời thường; tuyệt đối tránh văn dịch máy word-by-word thô cứng."
-    ),
-    COMIC_GAME(
-        "Truyện tranh & Game",
-        "Truyện/Game",
-        "Dịch lời thoại sống động, súc tích, xưng hô nhất quán theo ngữ cảnh nhân vật (anh/em, cậu/tớ, tao/mày, ta/ngươi...) để đọc cuốn như bản dịch truyện chuyên nghiệp."
-    ),
-    CLEAN_INFO(
-        "Rõ ràng & Dễ hiểu",
-        "Rõ ràng",
-        "Dịch sáng rõ, mạch lạc, thuật ngữ chuẩn và dễ hiểu cho bài viết, tin tức hoặc giao diện ứng dụng."
+        "Dịch mượt mà, tự nhiên, giàu cảm xúc và đúng ngữ cảnh như người Việt nói chuyện đời thường; tuyệt đối tránh văn dịch máy word-by-word thô cứng."
     );
 
     companion object {
-        fun fromName(name: String?): TranslationTone =
-            entries.firstOrNull { it.name == name } ?: NATURAL
+        fun fromName(name: String?): TranslationTone = NATURAL
     }
 }
 

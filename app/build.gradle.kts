@@ -13,8 +13,8 @@ android {
         applicationId = "com.example.dichthuatgem"
         minSdk = 31
         targetSdk = 37
-        versionCode = 6
-        versionName = "3.0.1"
+        versionCode = 7
+        versionName = "3.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -66,4 +66,24 @@ class TranslationPromptEngineTest {
         )
         assertEquals("Yachiyo", keptProperName)
     }
+
+    @Test
+    fun `vision and hybrid prompts use Gemini native box_2d key and scan handwritten Japanese text`() {
+        val visionPrompt = TranslationPromptEngine.buildVisionOnlyPrompt(
+            source = LanguageOption.AUTO,
+            target = LanguageOption.VIETNAMESE,
+            tone = TranslationTone.NATURAL
+        )
+        assertTrue(visionPrompt.contains("\"box_2d\""))
+        assertTrue(visionPrompt.contains("viết tay"))
+
+        val hybridPrompt = TranslationPromptEngine.buildHybridScenePrompt(
+            blocks = listOf(DetectedTextBlock(1, ScreenRect(10f, 10f, 80f, 40f), "テスト")),
+            source = LanguageOption.AUTO,
+            target = LanguageOption.VIETNAMESE,
+            tone = TranslationTone.NATURAL,
+            scanMissedArtText = true
+        )
+        assertTrue(hybridPrompt.contains("\"box_2d\""))
+    }
 }

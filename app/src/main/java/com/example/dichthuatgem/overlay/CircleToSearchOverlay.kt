@@ -131,7 +131,11 @@ fun CircleToSearchOverlay(
         dragPoints.clear()
     }
 
-    fun runTranslation(bitmap: Bitmap, cropRectOnScreen: ScreenRect?) {
+    fun runTranslation(
+        bitmap: Bitmap,
+        cropRectOnScreen: ScreenRect?,
+        forceVisionOnly: Boolean = handwrittenVisionMode
+    ) {
         val w = containerSize.width.takeIf { it > 0 } ?: bitmap.width
         val h = containerSize.height.takeIf { it > 0 } ?: bitmap.height
 
@@ -151,14 +155,19 @@ fun CircleToSearchOverlay(
                     screenHeight = h,
                     cropRectOnScreen = cropRectOnScreen,
                     settings = currentSettings,
-                    visionOnlyMode = handwrittenVisionMode
+                    visionOnlyMode = forceVisionOnly
                 )
 
                 val merged = if (cropRectOnScreen == null) {
                     freshItems
                 } else {
                     val preserved = renderedItems.filter { !rectsIntersect(it.rect, cropRectOnScreen) }
-                    LayoutPlacementEngine.resolveCollisions(preserved + freshItems, w, h)
+                    LayoutPlacementEngine.resolveCollisions(
+                        items = preserved + freshItems,
+                        screenWidth = w,
+                        screenHeight = h,
+                        measurer = LayoutPlacementEngine.AndroidTextMeasurer
+                    )
                 }
 
                 renderedItems = merged
@@ -472,8 +481,11 @@ fun CircleToSearchOverlay(
                     handwrittenVisionMode = handwrittenVisionMode,
                     isTranslating = isTranslating,
                     onSelectModel = { settingsRepository.selectModel(it) },
-                    onSelectTone = { settingsRepository.setTone(it) },
-                    onToggleHandwrittenMode = { handwrittenVisionMode = !handwrittenVisionMode },
+                    onToggleHandwrittenMode = {
+                        val next = !handwrittenVisionMode
+                        handwrittenVisionMode = next
+                        runTranslation(screenshotState.bitmap, cropRectOnScreen = null, forceVisionOnly = next)
+                    },
                     onSelectSource = { src ->
                         settingsRepository.setLanguages(src, settings.targetLanguage)
                     },
@@ -512,7 +524,6 @@ private fun BottomTranslateDock(
     handwrittenVisionMode: Boolean,
     isTranslating: Boolean,
     onSelectModel: (String) -> Unit,
-    onSelectTone: (TranslationTone) -> Unit,
     onToggleHandwrittenMode: () -> Unit,
     onSelectSource: (LanguageOption) -> Unit,
     onSelectTarget: (LanguageOption) -> Unit,
@@ -524,7 +535,6 @@ private fun BottomTranslateDock(
     onDismiss: () -> Unit
 ) {
     var showModelMenu by remember { mutableStateOf(false) }
-    var showToneMenu by remember { mutableStateOf(false) }
     var showSourceMenu by remember { mutableStateOf(false) }
     var showTargetMenu by remember { mutableStateOf(false) }
 
@@ -584,37 +594,6 @@ private fun BottomTranslateDock(
                         }
                     }
 
-                    Box {
-                        Surface(
-                            shape = CircleShape,
-                            color = Color(0xFF22293A),
-                            modifier = Modifier.clickable { showToneMenu = true }
-                        ) {
-                            Text(
-                                text = "🎭 ${settings.tone.shortLabel} ▾",
-                                color = Color(0xFFD7AEFB),
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showToneMenu,
-                            onDismissRequest = { showToneMenu = false }
-                        ) {
-                            TranslationTone.entries.forEach { tone ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(text = if (tone == settings.tone) "✓ ${tone.title}" else tone.title)
-                                    },
-                                    onClick = {
-                                        onSelectTone(tone)
-                                        showToneMenu = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-
                     Surface(
                         shape = CircleShape,
                         color = if (handwrittenVisionMode) Color(0xFF4C3375) else Color(0xFF22293A),
@@ -622,7 +601,7 @@ private fun BottomTranslateDock(
                     ) {
                         Text(
                             text = if (handwrittenVisionMode) "✍ Viết tay ✓" else "✍ Viết tay",
-                            color = if (handwrittenVisionMode) Color(0xFFF3D8FF) else Color(0xFFBDC1C6),
+                            color = if (handwrittenVisionMode) Color(0xFFF3D8FF) else Color(0xFFD7AEFB),
                             maxLines = 1,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )

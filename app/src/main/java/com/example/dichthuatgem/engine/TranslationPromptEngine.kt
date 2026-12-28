@@ -54,12 +54,12 @@ CHỈ trả JSON:
         }
 
         return """
-Nhìn kỹ toàn bộ ảnh và dịch các dòng OCR sau ($src -> ${target.displayName}, sắc thái: ${tone.title}):
+Nhìn kỹ toàn bộ ảnh và dịch các dòng OCR sau ($src -> ${target.displayName}):
 $lines
 
 Yêu cầu:
-1. Đối chiếu trực tiếp từng dòng OCR với chữ trên ảnh để sửa lỗi nhận diện và thống nhất cách đọc tên riêng xuyên suốt cả trang (ví dụ tên Kanji & Hiragana cùng một nhân vật phải đọc nhất quán); liên kết các dòng thuộc cùng 1 câu/hội thoại; trả "v":"" cho đồng hồ/pin/URL hoặc chữ đã là ${target.displayName}.
-2. QUÉT BỔ SUNG mọi bong bóng thoại / chữ nhỏ / chữ có ký hiệu (♥, ♡, !, ?) / chữ nghệ thuật phát sáng có viền / chữ viết tay / chữ nghiêng bị danh sách OCR trên bỏ sót vào mảng "e" với "box":[ymin,xmin,ymax,xmax] (0..1000 ôm sát vùng chữ), "angle":(-26..26), "v":"bản dịch". KHÔNG lặp lại các vùng đã có ID ở trên. Nếu không sót thì để "e":[].
+1. Đối chiếu trực tiếp từng dòng OCR với chữ trên ảnh để sửa lỗi nhận diện và thống nhất cách đọc tên riêng xuyên suốt cả trang; liên kết các dòng thuộc cùng 1 câu/hội thoại; trả "v":"" cho đồng hồ/pin/URL hoặc chữ đã là ${target.displayName}.
+2. QUÉT BỔ SUNG từ phải sang trái, trên xuống dưới MỌI vùng chữ bị OCR bỏ sót — đặc biệt là chữ viết tay (fanart/doujinshi/truyện vẽ tay), bong bóng thoại nhiều cột dọc, chữ chú thích viết tay nhỏ ngoài bong bóng, chữ có ký hiệu (♥, !, ?), chữ nghệ thuật phát sáng/có viền — vào mảng "e" với "box_2d":[ymin,xmin,ymax,xmax] (thang 0..1000 ôm sát vùng chữ), "angle":(-26..26), "o":"chữ gốc", "v":"bản dịch tự nhiên". Gom các cột trong cùng 1 bong bóng thành 1 box_2d; KHÔNG lặp lại vùng đã có ID ở trên. Nếu không sót thì để "e":[].
 
 CHỈ trả JSON:
 {"t":[{"i":1,"v":"bản dịch"}],"e":[]}
@@ -73,10 +73,14 @@ CHỈ trả JSON:
     ): String {
         val src = if (source == LanguageOption.AUTO) "mọi ngoại ngữ trên ảnh" else source.displayName
         return """
-Nhận diện toàn bộ chữ cần dịch ($src -> ${target.displayName}, sắc thái: ${tone.title}) bao gồm chữ nghệ thuật phát sáng/có viền, chữ xoay nghiêng, chữ viết tay, hội thoại và tiêu đề.
-Liên kết các dòng thuộc cùng một câu/tựa đề trước khi dịch để không bị rời rạc; bỏ qua đồng hồ/pin điện thoại hoặc chữ đã là ${target.displayName}.
-CHỈ trả JSON (box thang 0..1000 ôm sát chữ, angle từ -26 đến 26 độ):
-{"t":[],"e":[{"box":[ymin,xmin,ymax,xmax],"angle":0,"o":"chữ gốc","v":"bản dịch tự nhiên"}]}
+Quét TOÀN BỘ ảnh từ phải sang trái, trên xuống dưới và nhận diện ĐẦY ĐỦ tất cả chữ cần dịch ($src -> ${target.displayName}), ĐẶC BIỆT ưu tiên đọc kỹ:
+- Chữ viết tay nguệch ngoạc / nét bút vẽ tay (truyện fanart, doujinshi, ghi chú viết tay, chữ dọc và chữ ngang).
+- Mọi bong bóng thoại (gom toàn bộ các cột dọc trong CÙNG 1 bong bóng thành 1 mục duy nhất với box_2d ôm trọn phần chữ trong bong bóng đó).
+- Chữ chú thích viết tay nhỏ nằm ngoài bong bóng (ví dụ biểu cảm ngắn, trạng thái ở góc/trên đầu nhân vật).
+- Chữ nghệ thuật phát sáng/có viền, chữ nghiêng, tiêu đề, lời thoại.
+Liên kết ngữ cảnh cả bức ảnh trước khi dịch để câu thoại thật tự nhiên, có hồn và đúng cảm xúc nhân vật; bỏ qua đồng hồ/pin điện thoại hoặc chữ đã là ${target.displayName}.
+CHỈ trả JSON dùng chuẩn "box_2d":[ymin,xmin,ymax,xmax] (thang 0..1000 ôm sát chính xác vùng chữ gốc, angle từ -26 đến 26 độ):
+{"t":[],"e":[{"box_2d":[ymin,xmin,ymax,xmax],"angle":0,"o":"chữ gốc","v":"bản dịch tự nhiên"}]}
         """.trimIndent()
     }
 

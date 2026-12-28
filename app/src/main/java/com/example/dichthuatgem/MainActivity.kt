@@ -654,34 +654,20 @@ fun MainSettingsScreen(
                         }
                     }
 
-                    Text(
-                        text = "Chế độ giọng văn Gemini:",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-
-                    TranslationTone.entries.forEach { tone ->
-                        val selected = settings.tone == tone
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { repository.setTone(tone) }
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    text = if (selected) "✓ ${tone.title}" else tone.title,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = tone.instruction,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "✨ Văn phong: ${TranslationTone.NATURAL.title}",
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = TranslationTone.NATURAL.instruction,
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
                     }
                 }

@@ -22,38 +22,53 @@ object TranslationPipeline {
         settings: AppSettings,
         visionOnlyMode: Boolean
     ): List<RenderedTranslation> = withContext(Dispatchers.Default) {
-        val targetBitmap = if (cropRectOnScreen == null) {
-            fullScreenshot
-        } else {
-            cropFromScreenRect(fullScreenshot, cropRectOnScreen, screenWidth, screenHeight)
-        }
+        // Stage 0: Crop selected region OR trim solid black/system letterbox bars on full-screen captures
+        // so both OCR and Gemini Vision receive 100% pure content at maximum sharpness (up to 8x sharper
+        // for handwritten fanart/comics) and Gemini's 0..1000 box_2d grid never wastes space on black bars!
+        val (activeBitmap, activeScreenRect) = prepareActiveContentBitmap(
+            fullScreenshot = fullScreenshot,
+            screenWidth = screenWidth,
+            screenHeight = screenHeight,
+            cropRectOnScreen = cropRectOnScreen
+        )
 
         try {
             // Stage 1: OCR Detection (skipped when user explicitly toggles ✍ Viết tay Vision-Only)
-            val detectedBlocks = if (visionOnlyMode) {
+            val rawDetectedBlocks = if (visionOnlyMode) {
                 emptyList()
             } else {
-                OcrDetectionEngine.detect(targetBitmap, settings.sourceLanguage)
+                OcrDetectionEngine.detect(activeBitmap, settings.sourceLanguage, trimLetterbox = false)
             }
 
+            // Auto-detect handwritten / artistic full-screen pages where printed-font ML Kit failed
+            // (0 blocks, or <= 2 noisy fragments totaling <= 8 chars): switch to clean Vision-First mode!
+            val totalOcrChars = rawDetectedBlocks.sumOf { block ->
+                block.text.count { it.isLetterOrDigit() }
+            }
+            val autoHandwrittenFallback = cropRectOnScreen == null &&
+                rawDetectedBlocks.size <= 2 &&
+                totalOcrChars <= 8
+            val effectiveVisionOnly = visionOnlyMode || rawDetectedBlocks.isEmpty() || autoHandwrittenFallback
+            val detectedBlocks = if (effectiveVisionOnly) emptyList() else rawDetectedBlocks
+
             // Stage 2: Check perceptual-hash cache to avoid redundant API calls
-            val fingerprint = TranslationCache.computeImageFingerprint(targetBitmap)
+            val fingerprint = TranslationCache.computeImageFingerprint(activeBitmap)
             val cacheKey = CacheKey(
                 imageFingerprint = fingerprint,
                 sourceLang = settings.sourceLanguage,
                 targetLang = settings.targetLanguage,
                 tone = settings.tone,
                 model = settings.selectedModel,
-                visionOnly = visionOnlyMode || detectedBlocks.isEmpty()
+                visionOnly = effectiveVisionOnly
             )
 
             val sceneResponse = cache.get(cacheKey) ?: run {
                 // Stage 3: Single unified context-aware Gemini call
                 val fresh = callGeminiScene(
-                    targetBitmap = targetBitmap,
+                    targetBitmap = activeBitmap,
                     detectedBlocks = detectedBlocks,
                     settings = settings,
-                    visionOnly = visionOnlyMode || detectedBlocks.isEmpty()
+                    visionOnly = effectiveVisionOnly
                 )
                 if (fresh.matchedById.isNotEmpty() || fresh.extraDetections.isNotEmpty()) {
                     cache.put(cacheKey, fresh)
@@ -61,22 +76,57 @@ object TranslationPipeline {
                 fresh
             }
 
-            // Stage 4 & 5: Perimeter-verified background inpainting, ink matching & collision-free layout
+            // Stage 4 & 5: Ink-cluster refinement, perimeter-verified inpainting & collision-free layout
             buildRenderedItems(
-                fullScreenshot = fullScreenshot,
-                targetBitmap = targetBitmap,
+                activeBitmap = activeBitmap,
+                activeScreenRect = activeScreenRect,
                 detectedBlocks = detectedBlocks,
                 sceneResponse = sceneResponse,
                 screenWidth = screenWidth,
                 screenHeight = screenHeight,
-                cropRectOnScreen = cropRectOnScreen,
                 settings = settings
             )
         } finally {
-            if (targetBitmap !== fullScreenshot) {
-                targetBitmap.recycle()
+            if (activeBitmap !== fullScreenshot) {
+                activeBitmap.recycle()
             }
         }
+    }
+
+    private fun prepareActiveContentBitmap(
+        fullScreenshot: Bitmap,
+        screenWidth: Int,
+        screenHeight: Int,
+        cropRectOnScreen: ScreenRect?
+    ): Pair<Bitmap, ScreenRect> {
+        if (cropRectOnScreen != null) {
+            return cropFromScreenRect(fullScreenshot, cropRectOnScreen, screenWidth, screenHeight) to cropRectOnScreen
+        }
+
+        val safe = if (fullScreenshot.config == Bitmap.Config.HARDWARE) {
+            fullScreenshot.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            fullScreenshot
+        }
+
+        val (activeTop, activeBottom) = OcrDetectionEngine.trimLetterboxRange(safe)
+        val hasLetterbox = activeTop > 40 || (safe.height - activeBottom) > 40
+        if (!hasLetterbox) {
+            return safe to ScreenRect(0f, 0f, screenWidth.toFloat(), screenHeight.toFloat())
+        }
+
+        val activeH = (activeBottom - activeTop).coerceAtLeast(1)
+        val cropped = Bitmap.createBitmap(safe, 0, activeTop, safe.width, activeH)
+        if (safe !== fullScreenshot) safe.recycle()
+
+        val fullH = fullScreenshot.height.coerceAtLeast(1).toFloat()
+        val mappedRect = ScreenRect(
+            left = 0f,
+            top = (activeTop / fullH) * screenHeight,
+            right = screenWidth.toFloat(),
+            bottom = (activeBottom / fullH) * screenHeight
+        )
+        return cropped to mappedRect
     }
 
     private suspend fun callGeminiScene(
@@ -97,12 +147,12 @@ object TranslationPipeline {
                     target = settings.targetLanguage,
                     tone = settings.tone
                 ),
-                1152,
-                74
+                1280,
+                78
             )
         } else {
-            // Always keep missed-text rescue enabled across all contexts (manga bubbles with ♥/symbols,
-            // small reactions, art titles, posters, memes) with a crisp image so Kanji/names stay sharp.
+            // Always keep missed-text rescue enabled across all contexts (handwritten notes, manga bubbles
+            // with ♥/symbols, small reactions, art titles, memes) with crisp resolution for sharp Kanji.
             val densePage = detectedBlocks.size >= 5
             Triple(
                 TranslationPromptEngine.buildHybridScenePrompt(
@@ -112,8 +162,8 @@ object TranslationPipeline {
                     tone = settings.tone,
                     scanMissedArtText = true
                 ),
-                if (densePage) 768 else 1024,
-                if (densePage) 66 else 72
+                if (densePage) 896 else 1280,
+                if (densePage) 68 else 76
             )
         }
 
@@ -129,21 +179,22 @@ object TranslationPipeline {
     }
 
     private fun buildRenderedItems(
-        fullScreenshot: Bitmap,
-        targetBitmap: Bitmap,
+        activeBitmap: Bitmap,
+        activeScreenRect: ScreenRect,
         detectedBlocks: List<DetectedTextBlock>,
         sceneResponse: SceneTranslationResponse,
         screenWidth: Int,
         screenHeight: Int,
-        cropRectOnScreen: ScreenRect?,
         settings: AppSettings
     ): List<RenderedTranslation> {
-        val baseLeft = cropRectOnScreen?.left ?: 0f
-        val baseTop = cropRectOnScreen?.top ?: 0f
-        val baseW = cropRectOnScreen?.width ?: screenWidth.toFloat()
-        val baseH = cropRectOnScreen?.height ?: screenHeight.toFloat()
-        val bmpW = targetBitmap.width.coerceAtLeast(1).toFloat()
-        val bmpH = targetBitmap.height.coerceAtLeast(1).toFloat()
+        val baseLeft = activeScreenRect.left
+        val baseTop = activeScreenRect.top
+        val baseW = activeScreenRect.width.coerceAtLeast(1f)
+        val baseH = activeScreenRect.height.coerceAtLeast(1f)
+        val bmpW = activeBitmap.width.coerceAtLeast(1).toFloat()
+        val bmpH = activeBitmap.height.coerceAtLeast(1).toFloat()
+
+        val occupiedBmpRects = ArrayList<ScreenRect>()
 
         val ocrRendered = detectedBlocks.mapNotNull { block ->
             val rawTr = sceneResponse.matchedById[block.id] ?: return@mapNotNull null
@@ -155,11 +206,13 @@ object TranslationPipeline {
             if (translated.isBlank()) return@mapNotNull null
 
             val analyzed = BackgroundInpaintEngine.analyzeAndInpaint(
-                bitmap = targetBitmap,
+                bitmap = activeBitmap,
                 bmpRect = block.rect,
                 rotationDeg = block.rotationDeg
             )
             val r = analyzed.refinedBmpRect
+            occupiedBmpRects.add(r)
+
             val screenRect = ScreenRect(
                 left = (baseLeft + (r.left / bmpW) * baseW).coerceIn(0f, screenWidth - 16f),
                 top = (baseTop + (r.top / bmpH) * baseH).coerceIn(0f, screenHeight - 16f),
@@ -185,9 +238,6 @@ object TranslationPipeline {
             )
         }
 
-        val scaleX = fullScreenshot.width.toFloat() / screenWidth.coerceAtLeast(1).toFloat()
-        val scaleY = fullScreenshot.height.toFloat() / screenHeight.coerceAtLeast(1).toFloat()
-
         val extraRendered = sceneResponse.extraDetections.mapNotNull { region ->
             val translated = TranslationPromptEngine.sanitizeTranslation(
                 original = region.original,
@@ -196,32 +246,36 @@ object TranslationPipeline {
             )
             if (translated.isBlank()) return@mapNotNull null
 
-            val rawScreenRect = LayoutPlacementEngine.mapNormalizedRegionToScreen(
+            // Map Gemini 0..1000 box_2d directly onto activeBitmap coordinates
+            val rawBmpRect = LayoutPlacementEngine.mapNormalizedRegionToScreen(
                 region = region,
-                screenWidth = screenWidth,
-                screenHeight = screenHeight,
-                cropRect = cropRectOnScreen
+                screenWidth = activeBitmap.width,
+                screenHeight = activeBitmap.height,
+                cropRect = null
             )
-            if (ocrRendered.any { overlapsSignificantly(it.rect, rawScreenRect) }) return@mapNotNull null
 
-            val bmpRect = ScreenRect(
-                left = rawScreenRect.left * scaleX,
-                top = rawScreenRect.top * scaleY,
-                right = rawScreenRect.right * scaleX,
-                bottom = rawScreenRect.bottom * scaleY
+            // Snap drifted Vision boxes on bright/handwritten paper directly onto nearby dark ink strokes
+            val snappedBmpRect = VisionBoxRefiner.refineVisionRegion(
+                bitmap = activeBitmap,
+                box = rawBmpRect,
+                occupiedRects = occupiedBmpRects
             )
+
             val analyzed = BackgroundInpaintEngine.analyzeAndInpaint(
-                bitmap = fullScreenshot,
-                bmpRect = bmpRect,
+                bitmap = activeBitmap,
+                bmpRect = snappedBmpRect,
                 rotationDeg = region.rotationDeg
             )
             val refined = analyzed.refinedBmpRect
             val finalScreenRect = ScreenRect(
-                left = (refined.left / scaleX).coerceIn(0f, screenWidth - 16f),
-                top = (refined.top / scaleY).coerceIn(0f, screenHeight - 16f),
-                right = (refined.right / scaleX).coerceIn(16f, screenWidth.toFloat()),
-                bottom = (refined.bottom / scaleY).coerceIn(16f, screenHeight.toFloat())
+                left = (baseLeft + (refined.left / bmpW) * baseW).coerceIn(0f, screenWidth - 16f),
+                top = (baseTop + (refined.top / bmpH) * baseH).coerceIn(0f, screenHeight - 16f),
+                right = (baseLeft + (refined.right / bmpW) * baseW).coerceIn(16f, screenWidth.toFloat()),
+                bottom = (baseTop + (refined.bottom / bmpH) * baseH).coerceIn(16f, screenHeight.toFloat())
             )
+
+            if (ocrRendered.any { overlapsSignificantly(it.rect, finalScreenRect) }) return@mapNotNull null
+            occupiedBmpRects.add(refined)
 
             RenderedTranslation(
                 rect = finalScreenRect,

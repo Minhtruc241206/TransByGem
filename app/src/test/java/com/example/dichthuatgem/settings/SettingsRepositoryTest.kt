@@ -76,4 +76,12 @@ class SettingsRepositoryTest {
         repo.setInstantLaunchEnabled(false)
         assertEquals(false, repo.shouldAutoTriggerOnLaunch(forceSettings = false, isAssistantActive = true))
     }
+
+    @Test
+    fun `only natural translation tone exists and legacy saved tones fall back safely`() {
+        assertEquals(listOf(TranslationTone.NATURAL), TranslationTone.entries)
+        assertEquals(TranslationTone.NATURAL, TranslationTone.fromName("COMIC_GAME"))
+        assertEquals(TranslationTone.NATURAL, TranslationTone.fromName("CLEAN_INFO"))
+        assertEquals(TranslationTone.NATURAL, TranslationTone.fromName(null))
+    }
 }
