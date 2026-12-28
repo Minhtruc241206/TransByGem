@@ -1,5 +1,7 @@
 package com.example.dichthuatgem.overlay
 
+import com.example.dichthuatgem.engine.ScreenRect
+
 object CircleSelectionGeometry {
 
     private const val MIN_SELECTION_SPAN_PX = 28f
@@ -9,7 +11,7 @@ object CircleSelectionGeometry {
         points: List<Pair<Float, Float>>,
         screenWidth: Int,
         screenHeight: Int
-    ): PixelRect? {
+    ): ScreenRect? {
         if (points.size < 2 || screenWidth <= 0 || screenHeight <= 0) return null
 
         var minX = Float.POSITIVE_INFINITY
@@ -30,7 +32,6 @@ object CircleSelectionGeometry {
             return null
         }
 
-        // Expand slightly if user drew a flat horizontal strike/underline over a single line of text
         val extraVertical = if (rawH < 48f) (48f - rawH) / 2f + CONTEXT_PADDING_PX else CONTEXT_PADDING_PX
         val extraHorizontal = if (rawW < 48f) (48f - rawW) / 2f + CONTEXT_PADDING_PX else CONTEXT_PADDING_PX
 
@@ -39,6 +40,6 @@ object CircleSelectionGeometry {
         val right = (maxX + extraHorizontal).coerceIn(left + 1f, screenWidth.toFloat())
         val bottom = (maxY + extraVertical).coerceIn(top + 1f, screenHeight.toFloat())
 
-        return PixelRect(left = left, top = top, right = right, bottom = bottom)
+        return ScreenRect(left = left, top = top, right = right, bottom = bottom)
     }
 }

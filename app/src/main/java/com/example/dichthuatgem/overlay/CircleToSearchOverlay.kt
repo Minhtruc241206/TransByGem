@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -55,7 +54,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -66,33 +64,28 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import com.example.dichthuatgem.gemini.GeminiClient
-import com.example.dichthuatgem.ocr.MlKitTextDetector
+import com.example.dichthuatgem.engine.BackgroundKind
+import com.example.dichthuatgem.engine.LayoutPlacementEngine
+import com.example.dichthuatgem.engine.RenderedTranslation
+import com.example.dichthuatgem.engine.ScreenRect
+import com.example.dichthuatgem.engine.TranslationPipeline
+import com.example.dichthuatgem.settings.AppSettings
 import com.example.dichthuatgem.settings.LanguageOption
 import com.example.dichthuatgem.settings.SettingsRepository
 import com.example.dichthuatgem.settings.TranslationTone
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 sealed interface ScreenshotState {
     data object Waiting : ScreenshotState
@@ -115,12 +108,12 @@ fun CircleToSearchOverlay(
     val settings by settingsRepository.settings.collectAsState()
 
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
-    var overlayBoxes by remember(sessionId) { mutableStateOf<List<OverlayBox>>(emptyList()) }
-    var selectedBox by remember(sessionId) { mutableStateOf<OverlayBox?>(null) }
+    var renderedItems by remember(sessionId) { mutableStateOf<List<RenderedTranslation>>(emptyList()) }
+    var selectedItem by remember(sessionId) { mutableStateOf<RenderedTranslation?>(null) }
     var showOriginal by remember(sessionId) { mutableStateOf(false) }
     var handwrittenVisionMode by remember(sessionId) { mutableStateOf(false) }
     var isTranslating by remember(sessionId) { mutableStateOf(false) }
-    var activeSelectionRect by remember(sessionId) { mutableStateOf<PixelRect?>(null) }
+    var activeSelectionRect by remember(sessionId) { mutableStateOf<ScreenRect?>(null) }
     var errorMessage by remember(sessionId) { mutableStateOf<String?>(null) }
     var translationJob by remember(sessionId) { mutableStateOf<Job?>(null) }
     var autoTriggered by remember(sessionId) { mutableStateOf(false) }
@@ -129,8 +122,8 @@ fun CircleToSearchOverlay(
 
     LaunchedEffect(sessionId) {
         translationJob?.cancel()
-        overlayBoxes = emptyList()
-        selectedBox = null
+        renderedItems = emptyList()
+        selectedItem = null
         showOriginal = false
         isTranslating = false
         activeSelectionRect = null
@@ -138,168 +131,38 @@ fun CircleToSearchOverlay(
         dragPoints.clear()
     }
 
-    fun runTranslation(bitmap: Bitmap, cropRectOnScreen: PixelRect?) {
+    fun runTranslation(bitmap: Bitmap, cropRectOnScreen: ScreenRect?) {
         val w = containerSize.width.takeIf { it > 0 } ?: bitmap.width
         val h = containerSize.height.takeIf { it > 0 } ?: bitmap.height
 
         translationJob?.cancel()
         errorMessage = null
-        selectedBox = null
+        selectedItem = null
         showOriginal = false
         activeSelectionRect = cropRectOnScreen
         isTranslating = true
 
         translationJob = scope.launch {
             try {
-                val targetBitmap = withContext(Dispatchers.Default) {
-                    if (cropRectOnScreen == null) {
-                        bitmap
-                    } else {
-                        cropBitmapFromScreenRect(bitmap, cropRectOnScreen, w, h)
-                    }
-                }
-
                 val currentSettings = settingsRepository.settings.value
+                val freshItems = TranslationPipeline.translateRegion(
+                    fullScreenshot = bitmap,
+                    screenWidth = w,
+                    screenHeight = h,
+                    cropRectOnScreen = cropRectOnScreen,
+                    settings = currentSettings,
+                    visionOnlyMode = handwrittenVisionMode
+                )
 
-                // 1. Pixel-exact on-device OCR (skipped when user toggles ✍ Viết tay pure AI Vision mode)
-                val ocrBlocks = if (handwrittenVisionMode) {
-                    emptyList()
+                val merged = if (cropRectOnScreen == null) {
+                    freshItems
                 } else {
-                    MlKitTextDetector.detectBlocks(
-                        bitmap = targetBitmap,
-                        sourceLanguage = currentSettings.sourceLanguage
-                    )
+                    val preserved = renderedItems.filter { !rectsIntersect(it.rect, cropRectOnScreen) }
+                    LayoutPlacementEngine.resolveCollisions(preserved + freshItems, w, h)
                 }
 
-                val newBoxes = if (ocrBlocks.isNotEmpty()) {
-                    // 2a. Hybrid Mode: exact ML Kit boxes + Gemini AI soulful translation + handwritten rescue
-                    val bundle = GeminiClient.translateWithExactBlocks(
-                        bitmap = targetBitmap,
-                        blocks = ocrBlocks,
-                        settings = currentSettings
-                    )
-                    val translations = bundle.matchedById
-
-                    withContext(Dispatchers.Default) {
-                        val baseLeft = cropRectOnScreen?.left ?: 0f
-                        val baseTop = cropRectOnScreen?.top ?: 0f
-                        val baseW = cropRectOnScreen?.width ?: w.toFloat()
-                        val baseH = cropRectOnScreen?.height ?: h.toFloat()
-                        val bmpW = targetBitmap.width.coerceAtLeast(1).toFloat()
-                        val bmpH = targetBitmap.height.coerceAtLeast(1).toFloat()
-
-                        val mappedOcr = ocrBlocks.mapNotNull { block ->
-                            val tr = translations[block.id] ?: return@mapNotNull null
-
-                            // Always render Vietnamese upright (never rotated 90° sideways!)
-                            val rotDeg = block.rotationDeg.coerceIn(-28f, 28f).let {
-                                if (kotlin.math.abs(it) < 2f) 0f else it
-                            }
-
-                            val seedBox = OverlayBox(
-                                rect = block.rect,
-                                isBubble = tr.isBubble,
-                                original = block.text,
-                                translated = tr.translated,
-                                fontSizePx = 24f,
-                                rotationDeg = rotDeg,
-                                isVertical = false
-                            )
-                            val colored = BitmapColorSampler.enrichColors(targetBitmap, listOf(seedBox)).first()
-
-                            val expandedBmpRect = BitmapColorSampler.expandInsideUniformBackground(
-                                bitmap = targetBitmap,
-                                rect = block.rect,
-                                bgArgb = colored.backgroundArgb,
-                                isBubble = tr.isBubble
-                            )
-
-                            val screenRect = PixelRect(
-                                left = (baseLeft + (expandedBmpRect.left / bmpW) * baseW).coerceIn(0f, w - 16f),
-                                top = (baseTop + (expandedBmpRect.top / bmpH) * baseH).coerceIn(0f, h - 16f),
-                                right = (baseLeft + (expandedBmpRect.right / bmpW) * baseW).coerceIn(16f, w.toFloat()),
-                                bottom = (baseTop + (expandedBmpRect.bottom / bmpH) * baseH).coerceIn(16f, h.toFloat())
-                            )
-
-                            OverlayBox(
-                                rect = screenRect,
-                                isBubble = tr.isBubble,
-                                original = block.text,
-                                translated = tr.translated,
-                                fontSizePx = BubbleLayoutCalculator.calculateOptimalFontSizePx(
-                                    text = tr.translated,
-                                    boxWidthPx = screenRect.width,
-                                    boxHeightPx = screenRect.height,
-                                    isBubble = tr.isBubble
-                                ),
-                                backgroundArgb = colored.backgroundArgb,
-                                textArgb = colored.textArgb,
-                                rotationDeg = rotDeg,
-                                isVertical = false,
-                                blurPatch = colored.blurPatch,
-                                strokeArgb = colored.strokeArgb
-                            )
-                        }
-
-                        // Rescued handwritten / slanted lines that ML Kit missed!
-                        val rescuedHandwritten = if (bundle.extraRegions.isNotEmpty()) {
-                            val rawExtra = bundle.extraRegions.map { region ->
-                                BubbleLayoutCalculator.mapRegionToScreen(
-                                    region = region,
-                                    screenWidth = w,
-                                    screenHeight = h,
-                                    cropRect = cropRectOnScreen
-                                )
-                            }
-                            sampleColorsInScreenSpace(bitmap, rawExtra, w, h)
-                                .filter { extra -> mappedOcr.none { rectsIntersect(it.rect, extra.rect) } }
-                        } else {
-                            emptyList()
-                        }
-
-                        val allNew = mappedOcr + rescuedHandwritten
-
-                        val combined = if (cropRectOnScreen == null) {
-                            allNew
-                        } else {
-                            val preserved = overlayBoxes.filter { existing ->
-                                !rectsIntersect(existing.rect, cropRectOnScreen)
-                            }
-                            preserved + allNew
-                        }
-                        BubbleLayoutCalculator.resolveOverlaps(combined)
-                    }
-                } else {
-                    // 2b. Fallback for stylized brush art / unreadable scripts: pure Gemini Vision box_2d
-                    val regions = GeminiClient.translateBitmap(targetBitmap, currentSettings)
-                    withContext(Dispatchers.Default) {
-                        val rawMapped = regions.map { region ->
-                            BubbleLayoutCalculator.mapRegionToScreen(
-                                region = region,
-                                screenWidth = w,
-                                screenHeight = h,
-                                cropRect = cropRectOnScreen
-                            )
-                        }
-                        val colorSampled = sampleColorsInScreenSpace(bitmap, rawMapped, w, h)
-                        val combined = if (cropRectOnScreen == null) {
-                            colorSampled
-                        } else {
-                            val preserved = overlayBoxes.filter { existing ->
-                                !rectsIntersect(existing.rect, cropRectOnScreen)
-                            }
-                            preserved + colorSampled
-                        }
-                        BubbleLayoutCalculator.resolveOverlaps(combined)
-                    }
-                }
-
-                if (targetBitmap !== bitmap) {
-                    targetBitmap.recycle()
-                }
-
-                overlayBoxes = newBoxes
-                if (newBoxes.isEmpty()) {
+                renderedItems = merged
+                if (freshItems.isEmpty()) {
                     errorMessage = "Không phát hiện chữ cần dịch trong vùng đã chọn."
                 }
             } catch (ce: CancellationException) {
@@ -313,7 +176,7 @@ fun CircleToSearchOverlay(
         }
     }
 
-    // Auto-trigger full-screen translation immediately once screenshot & layout are ready (zero extra tap!)
+    // Auto-trigger full-screen translation immediately once screenshot & layout are ready
     LaunchedEffect(sessionId, screenshotState, containerSize) {
         if (!autoTriggered &&
             screenshotState is ScreenshotState.Ready &&
@@ -333,12 +196,6 @@ fun CircleToSearchOverlay(
                 Color(0xFFD96570),
                 Color(0xFF34A853)
             )
-        )
-    }
-
-    val tightOverlayTextStyle = remember {
-        TextStyle(
-            platformStyle = PlatformTextStyle(includeFontPadding = false)
         )
     }
 
@@ -398,14 +255,14 @@ fun CircleToSearchOverlay(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // 2. Circle-to-Search Gesture Canvas
+                // 2. Circle-to-Search Freehand Selection Canvas
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
                         .pointerInput(bitmap, sessionId) {
                             detectDragGestures(
                                 onDragStart = { start ->
-                                    selectedBox = null
+                                    selectedItem = null
                                     dragPoints.clear()
                                     dragPoints.add(start.x to start.y)
                                 },
@@ -477,108 +334,18 @@ fun CircleToSearchOverlay(
                     }
                 }
 
-                // 3. Google-Style Feathered Blur Inpainting + Rotated / Vertical / Halo Text Overlay
-                if (!showOriginal) {
-                    overlayBoxes.forEach { box ->
-                        val layoutWidthPx = if (box.isVertical) box.rect.height else box.rect.width
-                        val layoutHeightPx = if (box.isVertical) box.rect.width else box.rect.height
-                        val offsetX = (box.rect.centerX - layoutWidthPx * 0.5f).roundToInt()
-                        val offsetY = (box.rect.centerY - layoutHeightPx * 0.5f).roundToInt()
-
-                        val boxWidthDp = with(density) { layoutWidthPx.toDp() }
-                        val boxHeightDp = with(density) { layoutHeightPx.toDp() }
-                        val fontSp = with(density) { box.fontSizePx.toSp() }
-                        val lineHeightSp = with(density) { (box.fontSizePx * 1.13f).toSp() }
-
-                        val maskShape = when {
-                            box.blurPatch != null -> RoundedCornerShape(10.dp)
-                            box.isBubble -> RoundedCornerShape(percent = 18)
-                            else -> RoundedCornerShape(2.dp)
-                        }
-
-                        val alignCenter = box.isBubble ||
-                            box.blurPatch != null ||
-                            box.isVertical ||
-                            (layoutWidthPx < 360f && !box.translated.contains('\n'))
-
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(offsetX, offsetY) }
-                                .size(width = boxWidthDp, height = boxHeightDp)
-                                .graphicsLayer {
-                                    rotationZ = box.rotationDeg
-                                }
-                                .clip(maskShape)
-                                .clipToBounds()
-                                .then(
-                                    if (box.blurPatch == null) {
-                                        Modifier.background(Color(box.backgroundArgb))
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .clickable { selectedBox = box }
-                        ) {
-                            // Soft feathered Gaussian blur patch for complex illustration backgrounds
-                            box.blurPatch?.let { patch ->
-                                val patchImg = remember(patch) { patch.asImageBitmap() }
-                                Image(
-                                    bitmap = patchImg,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.FillBounds,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 2.dp, vertical = 0.5.dp),
-                                contentAlignment = if (alignCenter) Alignment.Center else Alignment.CenterStart
-                            ) {
-                                // Contrasting halo outline underlay on complex artwork backgrounds
-                                box.strokeArgb?.let { haloArgb ->
-                                    Text(
-                                        text = box.translated,
-                                        style = tightOverlayTextStyle.copy(
-                                            drawStyle = Stroke(
-                                                width = (box.fontSizePx * 0.14f).coerceIn(2.2f, 6.5f),
-                                                join = StrokeJoin.Round,
-                                                cap = StrokeCap.Round
-                                            )
-                                        ),
-                                        color = Color(haloArgb),
-                                        fontSize = fontSp,
-                                        lineHeight = lineHeightSp,
-                                        fontWeight = FontWeight.Bold,
-                                        textAlign = if (alignCenter) TextAlign.Center else TextAlign.Start,
-                                        overflow = TextOverflow.Clip
-                                    )
-                                }
-
-                                Text(
-                                    text = box.translated,
-                                    style = tightOverlayTextStyle,
-                                    color = Color(box.textArgb),
-                                    fontSize = fontSp,
-                                    lineHeight = lineHeightSp,
-                                    fontWeight = if (box.isBubble || box.blurPatch != null) {
-                                        FontWeight.Bold
-                                    } else {
-                                        FontWeight.SemiBold
-                                    },
-                                    textAlign = if (alignCenter) TextAlign.Center else TextAlign.Start,
-                                    overflow = TextOverflow.Clip
-                                )
-                            }
-                        }
-                    }
+                // 3. Rebuilt Seamless Feathered Inpaint & Typography Overlay Layer
+                if (!showOriginal && renderedItems.isNotEmpty()) {
+                    TranslationOverlayLayer(
+                        items = renderedItems,
+                        onSelectItem = { selectedItem = it }
+                    )
                 }
 
                 // 4. Top Hint Pill
                 val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
                 AnimatedVisibility(
-                    visible = overlayBoxes.isEmpty() && !isTranslating,
+                    visible = renderedItems.isEmpty() && !isTranslating,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier
@@ -601,7 +368,7 @@ fun CircleToSearchOverlay(
             }
         }
 
-        // 5. Bottom Controls, Detail Sheet & Error Banner
+        // 5. Preserved Bottom Control Dock, Detail Sheet & Error Banner
         val bottomNavPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         Column(
             modifier = Modifier
@@ -614,7 +381,7 @@ fun CircleToSearchOverlay(
                 ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            selectedBox?.let { detail ->
+            selectedItem?.let { detail ->
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = Color(0xF5181C28),
@@ -629,7 +396,11 @@ fun CircleToSearchOverlay(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = if (detail.isBubble) "💬 Lời thoại" else "📝 Bản dịch",
+                                text = if (detail.backgroundKind == BackgroundKind.UNIFORM_SURFACE) {
+                                    "💬 Lời thoại"
+                                } else {
+                                    "📝 Bản dịch"
+                                },
                                 color = Color(0xFF8AB4F8),
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -641,7 +412,7 @@ fun CircleToSearchOverlay(
                                     Text("Sao chép", color = Color(0xFFA8C7FA))
                                 }
                                 TextButton(
-                                    onClick = { selectedBox = null },
+                                    onClick = { selectedItem = null },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                                 ) {
                                     Text("Đóng", color = Color(0xFF9AA0A6))
@@ -696,7 +467,7 @@ fun CircleToSearchOverlay(
             if (screenshotState is ScreenshotState.Ready) {
                 BottomTranslateDock(
                     settings = settings,
-                    hasTranslations = overlayBoxes.isNotEmpty(),
+                    hasTranslations = renderedItems.isNotEmpty(),
                     showOriginal = showOriginal,
                     handwrittenVisionMode = handwrittenVisionMode,
                     isTranslating = isTranslating,
@@ -712,8 +483,8 @@ fun CircleToSearchOverlay(
                     onSwapLanguages = { settingsRepository.swapLanguages() },
                     onToggleOriginal = { showOriginal = !showOriginal },
                     onClearBoxes = {
-                        overlayBoxes = emptyList()
-                        selectedBox = null
+                        renderedItems = emptyList()
+                        selectedItem = null
                         errorMessage = null
                     },
                     onOpenSettings = onOpenAppSettings,
@@ -735,7 +506,7 @@ fun CircleToSearchOverlay(
 
 @Composable
 private fun BottomTranslateDock(
-    settings: com.example.dichthuatgem.settings.AppSettings,
+    settings: AppSettings,
     hasTranslations: Boolean,
     showOriginal: Boolean,
     handwrittenVisionMode: Boolean,
@@ -767,7 +538,6 @@ private fun BottomTranslateDock(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Top compact row: scrollable Model + Tone chips on left, Original / Clear / Gear Settings / Close on right
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -834,9 +604,7 @@ private fun BottomTranslateDock(
                             TranslationTone.entries.forEach { tone ->
                                 DropdownMenuItem(
                                     text = {
-                                        Text(
-                                            text = if (tone == settings.tone) "✓ ${tone.title}" else tone.title
-                                        )
+                                        Text(text = if (tone == settings.tone) "✓ ${tone.title}" else tone.title)
                                     },
                                     onClick = {
                                         onSelectTone(tone)
@@ -847,7 +615,6 @@ private fun BottomTranslateDock(
                         }
                     }
 
-                    // 1-tap toggle for handwritten / slanted fanart pages (pure Gemini Vision)
                     Surface(
                         shape = CircleShape,
                         color = if (handwrittenVisionMode) Color(0xFF4C3375) else Color(0xFF22293A),
@@ -892,7 +659,6 @@ private fun BottomTranslateDock(
                             )
                         }
                     }
-                    // Gear button to open MainActivity Settings anytime even when 1-tap instant launch is active!
                     Surface(
                         shape = CircleShape,
                         color = Color(0xFF253042),
@@ -919,7 +685,6 @@ private fun BottomTranslateDock(
                 }
             }
 
-            // Bottom main bar: [ Source ⇄ Target ] + [ ✨ Dịch ngay ]
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1077,61 +842,14 @@ private fun MissingScreenshotCard(
     }
 }
 
-private fun cropBitmapFromScreenRect(
-    bitmap: Bitmap,
-    screenRect: PixelRect,
-    screenW: Int,
-    screenH: Int
-): Bitmap {
-    val scaleX = bitmap.width.toFloat() / screenW.coerceAtLeast(1).toFloat()
-    val scaleY = bitmap.height.toFloat() / screenH.coerceAtLeast(1).toFloat()
-
-    val x = (screenRect.left * scaleX).toInt().coerceIn(0, bitmap.width - 1)
-    val y = (screenRect.top * scaleY).toInt().coerceIn(0, bitmap.height - 1)
-    val right = (screenRect.right * scaleX).toInt().coerceIn(x + 1, bitmap.width)
-    val bottom = (screenRect.bottom * scaleY).toInt().coerceIn(y + 1, bitmap.height)
-
-    return Bitmap.createBitmap(bitmap, x, y, (right - x).coerceAtLeast(1), (bottom - y).coerceAtLeast(1))
-}
-
-private fun sampleColorsInScreenSpace(
-    bitmap: Bitmap,
-    boxes: List<OverlayBox>,
-    screenW: Int,
-    screenH: Int
-): List<OverlayBox> {
-    val scaleX = bitmap.width.toFloat() / screenW.coerceAtLeast(1).toFloat()
-    val scaleY = bitmap.height.toFloat() / screenH.coerceAtLeast(1).toFloat()
-
-    val scaledToBitmap = boxes.map { box ->
-        box.copy(
-            rect = PixelRect(
-                left = box.rect.left * scaleX,
-                top = box.rect.top * scaleY,
-                right = box.rect.right * scaleX,
-                bottom = box.rect.bottom * scaleY
-            )
-        )
-    }
-    val colored = BitmapColorSampler.enrichColors(bitmap, scaledToBitmap)
-    return boxes.mapIndexed { idx, originalBox ->
-        originalBox.copy(
-            backgroundArgb = colored[idx].backgroundArgb,
-            textArgb = colored[idx].textArgb,
-            blurPatch = colored[idx].blurPatch,
-            strokeArgb = colored[idx].strokeArgb
-        )
-    }
-}
-
-private fun rectsIntersect(a: PixelRect, b: PixelRect): Boolean {
-    val overlapX = min(a.right, b.right) - max(a.left, b.left)
-    val overlapY = min(a.bottom, b.bottom) - max(a.top, b.top)
-    return overlapX > 8f && overlapY > 8f
+private fun rectsIntersect(a: ScreenRect, b: ScreenRect): Boolean {
+    val ox = min(a.right, b.right) - max(a.left, b.left)
+    val oy = min(a.bottom, b.bottom) - max(a.top, b.top)
+    return ox > 8f && oy > 8f
 }
 
 private fun copyToClipboard(context: Context, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText("DichThuatGEM", text))
+    cm.setPrimaryClip(ClipData.newPlainText("TransByGem", text))
     Toast.makeText(context, "Đã sao chép bản dịch", Toast.LENGTH_SHORT).show()
 }
