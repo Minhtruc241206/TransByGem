@@ -178,8 +178,13 @@ object OcrDetectionEngine {
         for (block in visionText.textBlocks) {
             val lines = block.lines
             if (lines.isNotEmpty()) {
-                for (line in lines) {
-                    parseLine(line, offsetY, scale)?.let { out.add(it) }
+                val parsed = lines.mapNotNull { parseLine(it, offsetY, scale) }
+                if (parsed.isEmpty()) continue
+                val unifiedVertical = tryMergeVerticalCjkBlock(parsed)
+                if (unifiedVertical != null) {
+                    out.add(unifiedVertical)
+                } else {
+                    out.addAll(parsed)
                 }
             } else {
                 val box = block.boundingBox ?: continue
@@ -199,6 +204,51 @@ object OcrDetectionEngine {
             }
         }
         return out
+    }
+
+    /**
+     * Preserves ML Kit's own vertical multi-column CJK speech-bubble TextBlocks as one unified
+     * region (reading right-to-left) while still splitting horizontal TextBlocks line-by-line
+     * so stacked cards/webpages never glue together.
+     */
+    private fun tryMergeVerticalCjkBlock(lines: List<RawDetectedLine>): RawDetectedLine? {
+        if (lines.size < 2) return null
+        val hasCjk = lines.any { line ->
+            line.text.any { ch ->
+                val c = ch.code
+                c in 0x3040..0x30FF || c in 0x4E00..0x9FFF || c in 0xAC00..0xD7AF
+            }
+        }
+        if (!hasCjk) return null
+        if (lines.any { abs(it.rotationDeg) > 10f }) return null
+        if (lines.any { it.rect.height < it.rect.width * 0.85f }) return null
+
+        val sortedRtl = lines.sortedByDescending { it.rect.centerX }
+        val avgW = (sortedRtl.sumOf { it.rect.width.toDouble() } / sortedRtl.size).toFloat().coerceAtLeast(12f)
+        val maxColGap = max(42f, avgW * 1.5f)
+
+        for (i in 0 until sortedRtl.lastIndex) {
+            val rightCol = sortedRtl[i].rect
+            val leftCol = sortedRtl[i + 1].rect
+            val gapX = max(0f, rightCol.left - leftCol.right)
+            val overlapY = min(rightCol.bottom, leftCol.bottom) - max(rightCol.top, leftCol.top)
+            val minH = min(rightCol.height, leftCol.height).coerceAtLeast(1f)
+            if (gapX > maxColGap || (overlapY / minH) < 0.25f) {
+                return null
+            }
+        }
+
+        val union = ScreenRect(
+            left = sortedRtl.minOf { it.rect.left },
+            top = sortedRtl.minOf { it.rect.top },
+            right = sortedRtl.maxOf { it.rect.right },
+            bottom = sortedRtl.maxOf { it.rect.bottom }
+        )
+        return RawDetectedLine(
+            rect = union,
+            text = sortedRtl.joinToString("") { it.text },
+            rotationDeg = 0f
+        )
     }
 
     private fun parseLine(line: Text.Line, offsetY: Float, scale: Float): RawDetectedLine? {

@@ -89,6 +89,7 @@ fun TranslationOverlayLayer(
         val lineHeightSp = with(density) { (item.fontSizePx * 1.13f).toSp() }
 
         val alignCenter = isComplexArt || (wPx < 360f && !item.translated.contains('\n'))
+        val hPad = if (wPx < 84f) 1.dp else 2.dp
 
         Box(
             modifier = Modifier
@@ -106,7 +107,7 @@ fun TranslationOverlayLayer(
                     }
                 )
                 .clickable { onSelectItem(item) }
-                .padding(horizontal = 2.dp, vertical = 0.5.dp),
+                .padding(horizontal = hPad, vertical = 0.5.dp),
             contentAlignment = if (alignCenter) Alignment.Center else Alignment.CenterStart
         ) {
             // Subtle contrasting outline halo for artwork/video legibility

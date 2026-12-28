@@ -58,8 +58,8 @@ Nhìn kỹ toàn bộ ảnh và dịch các dòng OCR sau ($src -> ${target.disp
 $lines
 
 Yêu cầu:
-1. Liên kết ngữ cảnh cả ảnh; trả "v":"" cho đồng hồ/pin/URL hoặc chữ đã là ${target.displayName}.
-2. QUÉT BỔ SUNG chữ nghệ thuật / chữ phát sáng có viền (như chữ anime meme, tựa đề bìa, chữ viết tay, chữ nghiêng) bị OCR bỏ sót vào mảng "e" với "box":[ymin,xmin,ymax,xmax] (0..1000 ôm sát chữ), "angle":(-26..26), "v":"bản dịch". Nếu không sót thì để "e":[].
+1. Đối chiếu trực tiếp từng dòng OCR với chữ trên ảnh để sửa lỗi nhận diện và thống nhất cách đọc tên riêng xuyên suốt cả trang (ví dụ tên Kanji & Hiragana cùng một nhân vật phải đọc nhất quán); liên kết các dòng thuộc cùng 1 câu/hội thoại; trả "v":"" cho đồng hồ/pin/URL hoặc chữ đã là ${target.displayName}.
+2. QUÉT BỔ SUNG mọi bong bóng thoại / chữ nhỏ / chữ có ký hiệu (♥, ♡, !, ?) / chữ nghệ thuật phát sáng có viền / chữ viết tay / chữ nghiêng bị danh sách OCR trên bỏ sót vào mảng "e" với "box":[ymin,xmin,ymax,xmax] (0..1000 ôm sát vùng chữ), "angle":(-26..26), "v":"bản dịch". KHÔNG lặp lại các vùng đã có ID ở trên. Nếu không sót thì để "e":[].
 
 CHỈ trả JSON:
 {"t":[{"i":1,"v":"bản dịch"}],"e":[]}

@@ -49,4 +49,24 @@ class LayoutPlacementEngineTest {
         assertTrue(8 * fontSize * 0.52f <= 260f)
         assertTrue(fontSize >= 14f)
     }
+
+    @Test
+    fun `shrinks font below 12px when needed using realistic wide-glyph measurement so narrow boxes never split words mid-letter`() {
+        // Simulates narrow vertical narration box [ 朝方── ] (~46px wide x 180px tall) with "Sáng sớm"
+        // Using a realistic TextMeasurer where "Sáng" is 2.65 * fontSize wide:
+        // At 12px -> 31.8px fits; in a tighter 30px box, font must drop below 12px so "Sáng" never splits into "Sán/g"
+        val realLikeMeasurer = TextMeasurer { word, fontPx, _ -> word.length * fontPx * 0.66f }
+        val fontSize = LayoutPlacementEngine.computeAutoFitFontPx(
+            text = "Sáng sớm",
+            widthPx = 32f,
+            heightPx = 160f,
+            isUniformBubble = true,
+            measurer = realLikeMeasurer
+        )
+        val measuredSang = realLikeMeasurer.measureWordWidth("Sáng", fontSize, bold = false)
+        assertTrue(
+            "Expected 'Sáng' ($measuredSang px at font $fontSize) to fit inside 32px box without splitting",
+            measuredSang <= 32f * 0.94f
+        )
+    }
 }

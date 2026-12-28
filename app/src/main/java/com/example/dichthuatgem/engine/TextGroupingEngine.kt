@@ -103,13 +103,16 @@ object TextGroupingEngine {
             return MergeMode.VERTICAL_STRIP_CHAIN
         }
 
-        // 2. Adjacent vertical CJK manga columns inside the same speech bubble
+        // 2. Adjacent vertical CJK manga/dialogue columns inside the same speech bubble
+        val isCjkPair = containsCjk(a.text) || containsCjk(b.text)
         val verticalOverlap = overlapY / minH
-        if (a.rect.height > a.rect.width * 1.1f &&
-            b.rect.height > b.rect.width * 1.1f &&
-            verticalOverlap >= 0.45f &&
-            gapX <= max(24f, minW * 0.75f) &&
-            unionW <= imageWidth * 0.42f
+        val maxColGap = if (isCjkPair) max(42f, minW * 1.45f) else max(24f, minW * 0.75f)
+        val minVertOverlap = if (isCjkPair) 0.28f else 0.45f
+        if (a.rect.height > a.rect.width * 0.95f &&
+            b.rect.height > b.rect.width * 0.95f &&
+            verticalOverlap >= minVertOverlap &&
+            gapX <= maxColGap &&
+            unionW <= imageWidth * 0.44f
         ) {
             return MergeMode.VERTICAL_BUBBLE_COLUMNS
         }

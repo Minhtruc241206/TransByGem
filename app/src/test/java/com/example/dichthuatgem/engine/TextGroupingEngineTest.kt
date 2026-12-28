@@ -58,4 +58,26 @@ class TextGroupingEngineTest {
         assertEquals(1, blocks.size)
         assertEquals("おかえり、ヤチヨ!", blocks[0].text)
     }
+
+    @Test
+    fun `merges vertical speech bubble columns even when staggered vertically or separated by 32px`() {
+        // Simulates "ごめん!" (short upper-right column) + "急いでるから!!" (taller left column) in one bubble
+        val shortRightCol = RawDetectedLine(
+            rect = ScreenRect(548f, 920f, 578f, 1030f),
+            text = "ごめん!"
+        )
+        val tallLeftCol = RawDetectedLine(
+            rect = ScreenRect(486f, 915f, 516f, 1130f),
+            text = "急いでるから!!"
+        )
+
+        val blocks = TextGroupingEngine.groupAndIndex(
+            rawLines = listOf(shortRightCol, tallLeftCol),
+            imageWidth = 1080,
+            imageHeight = 2400
+        )
+
+        assertEquals(1, blocks.size)
+        assertEquals("ごめん!急いでるから!!", blocks[0].text)
+    }
 }

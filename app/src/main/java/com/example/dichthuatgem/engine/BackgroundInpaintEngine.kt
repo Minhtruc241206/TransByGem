@@ -337,31 +337,66 @@ object BackgroundInpaintEngine {
     private fun expandInsideUniformSurface(bitmap: Bitmap, rect: ScreenRect, bg: Rgb): ScreenRect {
         val w = bitmap.width
         val h = bitmap.height
-        val isTall = rect.height > rect.width * 1.25f
-        val maxX = if (isTall) (rect.height * 0.22f).toInt().coerceIn(12, 42) else 10
-        val maxY = 8
+        // Allow generous interior expansion for vertical/compact uniform bubbles while keeping
+        // wide horizontal cards, banners & web lines tight to their original footprint.
+        val isCompactBubble = rect.width <= rect.height * 1.35f && rect.width <= w * 0.36f
+        val maxX = if (isCompactBubble) {
+            (rect.height * 0.55f).toInt().coerceIn(20, 125)
+        } else {
+            10
+        }
+        val maxTotalW = if (isCompactBubble) {
+            min((w * 0.34f).toInt(), max((rect.height * 1.05f).toInt(), (rect.width * 2.4f).toInt()))
+        } else {
+            rect.width.toInt() + 20
+        }
+        val maxY = if (isCompactBubble) (rect.height * 0.12f).toInt().coerceIn(6, 20) else 6
 
         var left = rect.left.toInt().coerceIn(0, w - 1)
         var right = rect.right.toInt().coerceIn(left + 1, w - 1)
         var top = rect.top.toInt().coerceIn(0, h - 1)
         var bottom = rect.bottom.toInt().coerceIn(top + 1, h - 1)
 
-        var moved = 0
-        while (moved < maxX && left > 2 && isLineUniform(bitmap, left - 2, top, bottom, vertical = true, bg)) {
-            left -= 2; moved += 2
+        // Probe the middle 64% vertical band so oval/curved bubble tips never stop horizontal fill early
+        val spanH = (bottom - top).coerceAtLeast(1)
+        val probeTop = (top + (spanH * 0.18f).toInt()).coerceIn(top, bottom)
+        val probeBot = (bottom - (spanH * 0.18f).toInt()).coerceIn(probeTop, bottom)
+
+        var movedLeft = 0
+        while (movedLeft < maxX &&
+            (right - left) < maxTotalW &&
+            left > 2 &&
+            isLineUniform(bitmap, left - 2, probeTop, probeBot, vertical = true, bg)
+        ) {
+            left -= 2; movedLeft += 2
         }
-        moved = 0
-        while (moved < maxX && right < w - 3 && isLineUniform(bitmap, right + 2, top, bottom, vertical = true, bg)) {
-            right += 2; moved += 2
+        var movedRight = 0
+        while (movedRight < maxX &&
+            (right - left) < maxTotalW &&
+            right < w - 3 &&
+            isLineUniform(bitmap, right + 2, probeTop, probeBot, vertical = true, bg)
+        ) {
+            right += 2; movedRight += 2
         }
-        moved = 0
-        while (moved < maxY && top > 2 && isLineUniform(bitmap, top - 2, left, right, vertical = false, bg)) {
-            top -= 2; moved += 2
+
+        // Leave a clean 4px inner margin so white fill never eats into black speech-bubble outlines
+        if (isCompactBubble && movedLeft >= 6) left += 4
+        if (isCompactBubble && movedRight >= 6) right -= 4
+
+        val spanW = (right - left).coerceAtLeast(1)
+        val probeLeft = (left + (spanW * 0.18f).toInt()).coerceIn(left, right)
+        val probeRight = (right - (spanW * 0.18f).toInt()).coerceIn(probeLeft, right)
+
+        var movedTop = 0
+        while (movedTop < maxY && top > 2 && isLineUniform(bitmap, top - 2, probeLeft, probeRight, vertical = false, bg)) {
+            top -= 2; movedTop += 2
         }
-        moved = 0
-        while (moved < maxY && bottom < h - 3 && isLineUniform(bitmap, bottom + 2, left, right, vertical = false, bg)) {
-            bottom += 2; moved += 2
+        var movedBot = 0
+        while (movedBot < maxY && bottom < h - 3 && isLineUniform(bitmap, bottom + 2, probeLeft, probeRight, vertical = false, bg)) {
+            bottom += 2; movedBot += 2
         }
+        if (isCompactBubble && movedTop >= 4) top += 2
+        if (isCompactBubble && movedBot >= 4) bottom -= 2
 
         return ScreenRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
     }

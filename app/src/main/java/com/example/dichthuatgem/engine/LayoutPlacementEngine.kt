@@ -1,10 +1,51 @@
 package com.example.dichthuatgem.engine
 
+import android.graphics.Typeface
+import android.text.TextPaint
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
+fun interface TextMeasurer {
+    fun measureWordWidth(word: String, fontSizePx: Float, bold: Boolean): Float
+}
+
 object LayoutPlacementEngine {
+
+    /**
+     * Pure-Kotlin calibrated Vietnamese glyph width estimator (used as safe fallback & in JVM unit tests).
+     * Intentionally conservative for wide Vietnamese letters (m, w, M, W, Đ, Ơ, Ư, uppercase) so real
+     * Compose rendering never splits a word mid-letter.
+     */
+    val DefaultTextMeasurer: TextMeasurer = TextMeasurer { word, fontSizePx, bold ->
+        var units = 0f
+        for (ch in word) {
+            units += when {
+                ch == ' ' -> 0.28f
+                ch in "ilI1.,!|':;tfjr" -> 0.36f
+                ch in "mwMW@#%" -> 0.82f
+                ch.isUpperCase() -> 0.70f
+                else -> 0.60f
+            }
+        }
+        val weightFactor = if (bold) 1.07f else 1.03f
+        units * fontSizePx * weightFactor
+    }
+
+    private val threadPaint = ThreadLocal.withInitial {
+        TextPaint().apply { isAntiAlias = true }
+    }
+
+    /**
+     * Exact Android TextPaint measurer with a 6% safety buffer for Compose SemiBold/Bold kerning.
+     */
+    val AndroidTextMeasurer: TextMeasurer = TextMeasurer { word, fontSizePx, bold ->
+        val paint = threadPaint.get() ?: TextPaint().apply { isAntiAlias = true }
+        paint.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        paint.textSize = fontSizePx
+        paint.measureText(word) * 1.06f
+    }
 
     /**
      * Always keeps Vietnamese upright (never rotated 90° sideways so user never tilts the phone),
@@ -52,7 +93,8 @@ object LayoutPlacementEngine {
         items: List<RenderedTranslation>,
         screenWidth: Int,
         screenHeight: Int,
-        gapPx: Float = 2f
+        gapPx: Float = 2f,
+        measurer: TextMeasurer = DefaultTextMeasurer
     ): List<RenderedTranslation> {
         if (items.size <= 1) return items
         val rects = items.map { it.rect }.toMutableList()
@@ -108,7 +150,8 @@ object LayoutPlacementEngine {
                     text = item.translated,
                     widthPx = clamped.width,
                     heightPx = clamped.height,
-                    isUniformBubble = item.backgroundKind == BackgroundKind.UNIFORM_SURFACE
+                    isUniformBubble = item.backgroundKind == BackgroundKind.UNIFORM_SURFACE,
+                    measurer = measurer
                 )
             )
         }
@@ -118,23 +161,25 @@ object LayoutPlacementEngine {
         text: String,
         widthPx: Float,
         heightPx: Float,
-        isUniformBubble: Boolean
+        isUniformBubble: Boolean,
+        measurer: TextMeasurer = DefaultTextMeasurer
     ): Float {
-        val padW = if (isUniformBubble) 0.93f else 0.96f
+        val padW = if (isUniformBubble) 0.92f else 0.95f
         val padH = if (isUniformBubble) 0.93f else 0.95f
-        val usableW = (widthPx * padW).coerceAtLeast(24f)
-        val usableH = (heightPx * padH).coerceAtLeast(18f)
+        val usableW = (widthPx * padW - 3f).coerceAtLeast(widthPx * 0.82f).coerceAtLeast(14f)
+        val usableH = (heightPx * padH).coerceAtLeast(14f)
+        val bold = !isUniformBubble
 
-        val minFont = 12f
+        val minFont = 7.5f
         val maxFont = minOf(78f, usableH * 0.86f).coerceAtLeast(minFont)
 
         var low = minFont
         var high = maxFont
         var best = minFont
 
-        repeat(15) {
+        repeat(16) {
             val mid = (low + high) * 0.5f
-            if (fitsUnbroken(text, mid, usableW, usableH)) {
+            if (fitsUnbroken(text, mid, usableW, usableH, bold, measurer)) {
                 best = mid
                 low = mid
             } else {
@@ -148,11 +193,12 @@ object LayoutPlacementEngine {
         text: String,
         fontPx: Float,
         usableW: Float,
-        usableH: Float
+        usableH: Float,
+        bold: Boolean,
+        measurer: TextMeasurer
     ): Boolean {
-        val charW = fontPx * 0.52f
-        val maxChars = (usableW / charW).toInt().coerceAtLeast(1)
         val lineH = fontPx * 1.15f
+        val spaceW = measurer.measureWordWidth(" ", fontPx, bold).coerceAtLeast(fontPx * 0.25f)
 
         var lines = 0
         for (paragraph in text.split('\n')) {
@@ -161,21 +207,23 @@ object LayoutPlacementEngine {
                 lines += 1
                 continue
             }
-            var cur = 0
+            var curW = 0f
             var paraLines = 1
             for (word in words) {
-                if (word.length > maxChars) {
-                    if (word.length <= 14 || maxChars < 5) return false
-                    val wrapped = (word.length + maxChars - 1) / maxChars
-                    paraLines += wrapped - 1
-                    cur = word.length % maxChars
-                } else if (cur == 0) {
-                    cur = word.length
-                } else if (cur + 1 + word.length <= maxChars) {
-                    cur += 1 + word.length
+                val wordW = measurer.measureWordWidth(word, fontPx, bold)
+                if (wordW > usableW) {
+                    // Never split normal words mid-letter; only allow breaking ultra-long unbroken tokens/URLs
+                    if (word.length <= 16 || usableW < fontPx * 3.5f) return false
+                    val wrapped = ceil((wordW / usableW).toDouble()).toInt().coerceAtLeast(2)
+                    paraLines += if (curW > 0f) wrapped else wrapped - 1
+                    curW = wordW - (wrapped - 1) * usableW
+                } else if (curW == 0f) {
+                    curW = wordW
+                } else if (curW + spaceW + wordW <= usableW) {
+                    curW += spaceW + wordW
                 } else {
                     paraLines++
-                    cur = word.length
+                    curW = wordW
                 }
             }
             lines += paraLines

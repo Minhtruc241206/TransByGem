@@ -101,20 +101,19 @@ object TranslationPipeline {
                 74
             )
         } else {
-            // Adaptive speed vs artistic rescue:
-            // >= 5 clean OCR blocks -> lightweight 448px context image (~16KB, ~1.2-1.8s!)
-            // < 5 blocks (anime cover / meme glowing text) -> crisp 960px Q72 to rescue missed art text!
-            val fastPrinted = detectedBlocks.size >= 5
+            // Always keep missed-text rescue enabled across all contexts (manga bubbles with ♥/symbols,
+            // small reactions, art titles, posters, memes) with a crisp image so Kanji/names stay sharp.
+            val densePage = detectedBlocks.size >= 5
             Triple(
                 TranslationPromptEngine.buildHybridScenePrompt(
                     blocks = detectedBlocks,
                     source = settings.sourceLanguage,
                     target = settings.targetLanguage,
                     tone = settings.tone,
-                    scanMissedArtText = !fastPrinted
+                    scanMissedArtText = true
                 ),
-                if (fastPrinted) 448 else 960,
-                if (fastPrinted) 58 else 72
+                if (densePage) 768 else 1024,
+                if (densePage) 66 else 72
             )
         }
 
@@ -176,7 +175,8 @@ object TranslationPipeline {
                     text = translated,
                     widthPx = screenRect.width,
                     heightPx = screenRect.height,
-                    isUniformBubble = analyzed.kind == BackgroundKind.UNIFORM_SURFACE
+                    isUniformBubble = analyzed.kind == BackgroundKind.UNIFORM_SURFACE,
+                    measurer = LayoutPlacementEngine.AndroidTextMeasurer
                 ),
                 backgroundKind = analyzed.kind,
                 style = analyzed.style,
@@ -196,35 +196,43 @@ object TranslationPipeline {
             )
             if (translated.isBlank()) return@mapNotNull null
 
-            val screenRect = LayoutPlacementEngine.mapNormalizedRegionToScreen(
+            val rawScreenRect = LayoutPlacementEngine.mapNormalizedRegionToScreen(
                 region = region,
                 screenWidth = screenWidth,
                 screenHeight = screenHeight,
                 cropRect = cropRectOnScreen
             )
-            if (ocrRendered.any { intersects(it.rect, screenRect) }) return@mapNotNull null
+            if (ocrRendered.any { overlapsSignificantly(it.rect, rawScreenRect) }) return@mapNotNull null
 
             val bmpRect = ScreenRect(
-                left = screenRect.left * scaleX,
-                top = screenRect.top * scaleY,
-                right = screenRect.right * scaleX,
-                bottom = screenRect.bottom * scaleY
+                left = rawScreenRect.left * scaleX,
+                top = rawScreenRect.top * scaleY,
+                right = rawScreenRect.right * scaleX,
+                bottom = rawScreenRect.bottom * scaleY
             )
             val analyzed = BackgroundInpaintEngine.analyzeAndInpaint(
                 bitmap = fullScreenshot,
                 bmpRect = bmpRect,
                 rotationDeg = region.rotationDeg
             )
+            val refined = analyzed.refinedBmpRect
+            val finalScreenRect = ScreenRect(
+                left = (refined.left / scaleX).coerceIn(0f, screenWidth - 16f),
+                top = (refined.top / scaleY).coerceIn(0f, screenHeight - 16f),
+                right = (refined.right / scaleX).coerceIn(16f, screenWidth.toFloat()),
+                bottom = (refined.bottom / scaleY).coerceIn(16f, screenHeight.toFloat())
+            )
 
             RenderedTranslation(
-                rect = screenRect,
+                rect = finalScreenRect,
                 original = region.original,
                 translated = translated,
                 fontSizePx = LayoutPlacementEngine.computeAutoFitFontPx(
                     text = translated,
-                    widthPx = screenRect.width,
-                    heightPx = screenRect.height,
-                    isUniformBubble = analyzed.kind == BackgroundKind.UNIFORM_SURFACE
+                    widthPx = finalScreenRect.width,
+                    heightPx = finalScreenRect.height,
+                    isUniformBubble = analyzed.kind == BackgroundKind.UNIFORM_SURFACE,
+                    measurer = LayoutPlacementEngine.AndroidTextMeasurer
                 ),
                 backgroundKind = analyzed.kind,
                 style = analyzed.style,
@@ -236,7 +244,8 @@ object TranslationPipeline {
         return LayoutPlacementEngine.resolveCollisions(
             items = ocrRendered + extraRendered,
             screenWidth = screenWidth,
-            screenHeight = screenHeight
+            screenHeight = screenHeight,
+            measurer = LayoutPlacementEngine.AndroidTextMeasurer
         )
     }
 
@@ -255,9 +264,10 @@ object TranslationPipeline {
         return Bitmap.createBitmap(bitmap, x, y, (r - x).coerceAtLeast(1), (b - y).coerceAtLeast(1))
     }
 
-    private fun intersects(a: ScreenRect, b: ScreenRect): Boolean {
-        val ox = min(a.right, b.right) - max(a.left, b.left)
-        val oy = min(a.bottom, b.bottom) - max(a.top, b.top)
-        return ox > 12f && oy > 12f
+    private fun overlapsSignificantly(a: ScreenRect, b: ScreenRect): Boolean {
+        val ox = max(0f, min(a.right, b.right) - max(a.left, b.left))
+        val oy = max(0f, min(a.bottom, b.bottom) - max(a.top, b.top))
+        val minArea = min(a.width * a.height, b.width * b.height).coerceAtLeast(1f)
+        return (ox * oy) / minArea > 0.35f
     }
 }
